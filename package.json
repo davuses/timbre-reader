@@ -1,0 +1,25 @@
+{
+  "name": "timbre-reader",
+  "version": "1.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Timbre — Chrome extension that reads any web page aloud 100% locally on your device (WebGPU or WASM) using Kokoro-82M neural voices.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "pack": "node scripts/pack.mjs",
+    "watch": "node build.mjs --watch",
+    "test": "npm run test:chunker && npm run test:phonemize",
+    "test:chunker": "node test/chunker.test.mjs",
+    "test:phonemize": "node test/phonemize.test.mjs",
+    "test:extractor": "node test/extractor.test.mjs"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.31.1",
+    "phonemizer": "^1.2.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "kokoro-js": "^1.2.1"
+  }
+}

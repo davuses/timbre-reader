@@ -1,0 +1,113 @@
+/* Timbre — Unified Design System Tokens (Tactile Audio-Editorial Instrument)
+ * Palette: Crisp Gallery Light + Deep Obsidian Dark with Signal Vermilion accent.
+ * Typography: Bundled offline Plus Jakarta Sans (variable 400–700), strict 3-size body scale,
+ * tabular-nums for all counters/timers/speeds, WCAG AA (>= 4.5:1) contrast in both themes.
+ */
+
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../fonts/plus-jakarta-sans.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --bg: #f8f8f6;
+  --surface: #ffffff;
+  --surface-subtle: #f1f1ee;
+  --surface-hover: #eaeae5;
+
+  /* Ink */
+  --ink: #111214;
+  --ink-secondary: #4a4d54;
+  --ink-muted: #5c6069;
+
+  /* Hairlines */
+  --border: rgba(17, 18, 20, 0.11);
+  --border-strong: rgba(17, 18, 20, 0.22);
+
+  /* Signal Vermilion accent (WCAG AA on white: 4.65:1 with #c93b1d for text, #d94626 for solid buttons) */
+  --accent: #d94626;
+  --accent-hover: #be381b;
+  --accent-text: #bd371a;
+  --accent-soft: rgba(217, 70, 38, 0.10);
+  --accent-ink: #ffffff;
+
+  /* Semantic status */
+  --ok-text: #166534;
+  --warn-bg: #fef3c7;
+  --warn-text: #92400e;
+  --err-bg: #fee2e2;
+  --err-text: #991b1b;
+  --danger: #dc2626;
+
+  /* Typography — strict 3-size body scale */
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --text-heading: 16px;
+  --text-body: 14px;
+  --text-sm: 13px;
+
+  /* Radii & Motion */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur: 170ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d0f12;
+    --surface: #15181d;
+    --surface-subtle: #1c2026;
+    --surface-hover: #242932;
+
+    --ink: #f3f4f6;
+    --ink-secondary: #c5c9d2;
+    --ink-muted: #989fa9;
+
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.2);
+
+    --accent: #ef5a38;
+    --accent-hover: #f57052;
+    --accent-text: #ff8569;
+    --accent-soft: rgba(239, 90, 56, 0.16);
+    --accent-ink: #ffffff;
+
+    --ok-text: #6ee7b7;
+    --warn-bg: rgba(245, 158, 11, 0.16);
+    --warn-text: #fcd34d;
+    --err-bg: rgba(239, 68, 68, 0.16);
+    --err-text: #fca5a5;
+    --danger: #f87171;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

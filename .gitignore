@@ -1,0 +1,6 @@
+node_modules/
+dist/
+release/
+test/.chrome-profile/
+*.log
+.DS_Store

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Timbre</title>
+    <link rel="stylesheet" href="../shared/tokens.css" />
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <img class="brand-icon" src="../icons/icon32.png" width="22" height="22" alt="" />
+      <div class="brand-text">
+        <h1>Timbre</h1>
+        <span id="engine-chip" class="engine-status">Checking engine…</span>
+      </div>
+      <button id="btn-settings" class="icon-btn" type="button" title="Settings" aria-label="Open settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.7 7.7 0 0 0-1.7-1L15 3.3H9l-.3 2.6a7.7 7.7 0 0 0-1.7 1l-2.5-1-2 3.5L4.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.7 7.7 0 0 0 1.7 1l.3 2.6h6l.3-2.6a7.7 7.7 0 0 0 1.7-1l2.5 1 2-3.5zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" />
+        </svg>
+      </button>
+    </header>
+
+    <section id="model-panel" class="model-banner" hidden>
+      <div class="model-row">
+        <span id="model-text" class="model-text">Model not loaded</span>
+        <button id="btn-load" class="btn-inline" type="button">Load model</button>
+      </div>
+      <div class="progress-track">
+        <div id="model-bar" class="progress-fill"></div>
+      </div>
+      <div id="model-note" class="model-note" hidden></div>
+    </section>
+
+    <section id="now-playing" class="np-deck" hidden>
+      <div class="np-title" id="np-title"></div>
+      <div class="np-text" id="np-text"></div>
+      <div class="np-scrubber" id="np-bar" role="slider" aria-label="Playback position" title="Click to jump">
+        <div class="progress-track">
+          <div class="progress-fill" id="np-fill"></div>
+        </div>
+      </div>
+      <div class="np-row">
+        <span id="np-status" class="np-status"></span>
+        <span class="spacer"></span>
+        <div class="transport">
+          <button data-act="prev" class="transport-btn" type="button" title="Previous sentence" aria-label="Previous sentence">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" /></svg>
+          </button>
+          <button data-act="toggle" id="np-toggle" class="transport-btn transport-play" type="button" title="Play or pause" aria-label="Play or pause">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z" /></svg>
+          </button>
+          <button data-act="next" class="transport-btn" type="button" title="Next sentence" aria-label="Next sentence">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" /></svg>
+          </button>
+          <button data-act="stop" class="transport-btn" type="button" title="Stop" aria-label="Stop">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z" /></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="actions">
+      <button id="btn-read" class="read-cta primary" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+        <span class="read-cta-copy">
+          <strong>Read this page</strong>
+          <span id="read-mode-hint" class="read-cta-hint">Main content</span>
+        </span>
+      </button>
+
+      <div class="secondary-strip" role="group" aria-label="Additional reading modes">
+        <button id="btn-pick" class="strip-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 3h8v2H5v6H3zm10 0h8v8h-2V5h-6zM3 13h2v6h6v2H3zm11 1 7 3-3 1-1 3z" />
+          </svg>
+          <span class="strip-copy">
+            <strong>Pick element</strong>
+            <span class="strip-hint">Click on page</span>
+          </span>
+        </button>
+        <button id="btn-selection" class="strip-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 5h18v2H3zm0 4h12v2H3zm0 4h18v2H3zm0 4h10v2H3z" />
+          </svg>
+          <span class="strip-copy">
+            <strong>Read selection</strong>
+            <span id="sel-hint" class="strip-hint">Select text first</span>
+          </span>
+        </button>
+      </div>
+    </section>
+
+    <section class="studio">
+      <div class="control-block">
+        <label class="control-label" for="voice">Voice</label>
+        <div class="select-row">
+          <select id="voice"></select>
+          <button id="btn-preview" class="btn-preview" type="button" title="Preview selected voice">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+            <span>Preview</span>
+          </button>
+        </div>
+        <div id="voice-tagline" class="voice-tagline"></div>
+      </div>
+
+      <div class="control-block">
+        <div class="speed-header">
+          <label class="control-label" for="speed">Speed</label>
+          <span id="speed-val" class="speed-readout">1.0×</span>
+        </div>
+        <input id="speed" class="speed-slider" type="range" min="0.5" max="2" step="0.05" value="1" />
+        <div class="speed-presets" role="group" aria-label="Speed presets">
+          <button type="button" class="speed-tick" data-speed="0.85">0.85×</button>
+          <button type="button" class="speed-tick" data-speed="1">1×</button>
+          <button type="button" class="speed-tick" data-speed="1.25">1.25×</button>
+          <button type="button" class="speed-tick" data-speed="1.5">1.5×</button>
+          <button type="button" class="speed-tick" data-speed="2">2×</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer-bar">
+      <div class="utility-row">
+        <span class="shortcut-hint" title="Click any paragraph while holding Alt to start reading there"><kbd>Alt</kbd>+Click any paragraph to start reading</span>
+      </div>
+      <div id="error" class="error-banner" role="alert" hidden></div>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

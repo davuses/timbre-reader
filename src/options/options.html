@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Timbre Settings</title>
+    <link rel="stylesheet" href="../shared/tokens.css" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="workspace">
+      <aside class="rail" aria-label="Settings navigation">
+        <div class="brand">
+          <img class="brand-mark" src="../icons/icon48.png" width="28" height="28" alt="" />
+          <div class="brand-text">
+            <h1>Timbre</h1>
+            <p class="brand-sub">Settings</p>
+          </div>
+        </div>
+
+        <nav class="rail-nav" aria-label="Sections">
+          <a class="nav-link is-active" href="#sec-voice">Voice &amp; Blending</a>
+          <a class="nav-link" href="#sec-reading">Reading &amp; Playback</a>
+          <a class="nav-link" href="#sec-engine">Engine &amp; Hardware</a>
+          <a class="nav-link" href="#sec-shortcuts">Shortcuts &amp; Cache</a>
+        </nav>
+
+        <div class="rail-footer">
+          <div id="engine-status" class="engine-status" aria-live="polite">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-label">Checking engine…</span>
+          </div>
+          <div id="save-indicator" class="save-indicator" aria-live="polite"></div>
+        </div>
+      </aside>
+
+      <main class="sheet">
+        <section id="sec-voice" class="sheet-section" aria-labelledby="heading-voice">
+          <div class="section-head">
+            <h2 id="heading-voice">Voice &amp; Blending</h2>
+            <p class="section-desc">Choose your primary narrator and optionally blend in a second voice timbre.</p>
+          </div>
+
+          <div class="field-grid">
+            <label class="field" for="voice">
+              <span class="field-label">Primary voice</span>
+              <select id="voice"></select>
+              <small id="voice-tagline" class="field-hint"></small>
+            </label>
+
+            <label class="field" for="blendVoice">
+              <span class="field-label">Blend with (optional)</span>
+              <select id="blendVoice"></select>
+              <small class="field-hint">Mixes two voice style vectors for a custom timbre.</small>
+            </label>
+          </div>
+
+          <label id="blend-ratio-field" class="field range-field" for="blendRatio">
+            <span class="field-label-row">
+              <span class="field-label">Blend amount</span>
+              <output id="blendRatio-val" class="field-value" for="blendRatio"></output>
+            </span>
+            <input id="blendRatio" type="range" min="0" max="1" step="0.05" />
+          </label>
+
+          <div class="preview-block">
+            <label class="field-label" for="preview-text">Live voice preview</label>
+            <div class="preview-row">
+              <input
+                id="preview-text"
+                type="text"
+                value="The quick brown fox jumps over the lazy dog. Timbre runs 100% locally right here in your browser."
+                aria-label="Sample text for voice preview"
+              />
+              <button id="btn-preview" type="button" class="btn primary">
+                <svg class="btn-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <path fill="currentColor" d="M4.2 2.8a.75.75 0 0 1 1.13-.65l8 4.7a.75.75 0 0 1 0 1.3l-8 4.7A.75.75 0 0 1 4.2 12.2V2.8Z" />
+                </svg>
+                <span>Preview voice</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section id="sec-reading" class="sheet-section" aria-labelledby="heading-reading">
+          <div class="section-head">
+            <h2 id="heading-reading">Reading &amp; Playback</h2>
+            <p class="section-desc">Tune pacing, page extraction, buffering, and on-page reading controls.</p>
+          </div>
+
+          <div class="range-stack">
+            <label class="field range-field" for="speed">
+              <span class="field-label-row">
+                <span class="field-label">Speed</span>
+                <output id="speed-val" class="field-value" for="speed"></output>
+              </span>
+              <input id="speed" type="range" min="0.5" max="2" step="0.05" />
+            </label>
+
+            <label class="field range-field" for="volume">
+              <span class="field-label-row">
+                <span class="field-label">Volume</span>
+                <output id="volume-val" class="field-value" for="volume"></output>
+              </span>
+              <input id="volume" type="range" min="0.1" max="1" step="0.05" />
+            </label>
+
+            <label class="field range-field" for="sentenceGap">
+              <span class="field-label-row">
+                <span class="field-label">Sentence pause</span>
+                <output id="sentenceGap-val" class="field-value" for="sentenceGap"></output>
+              </span>
+              <input id="sentenceGap" type="range" min="0" max="0.6" step="0.02" />
+            </label>
+          </div>
+
+          <div class="field-grid">
+            <label class="field" for="extraction">
+              <span class="field-label">"Read this page" reads</span>
+              <select id="extraction">
+                <option value="smart">Main content only (skips nav &amp; sidebars)</option>
+                <option value="all">Everything visible on the page</option>
+              </select>
+            </label>
+
+            <label class="field" for="headStart">
+              <span class="field-label">Head start before playback</span>
+              <select id="headStart">
+                <option value="1">1 sentence (recommended)</option>
+                <option value="2">2 sentences</option>
+                <option value="3">3 sentences</option>
+                <option value="5">5 sentences</option>
+                <option value="8">8 sentences</option>
+              </select>
+              <small class="field-hint">Grows automatically when synthesis is slower than playback (CPU mode).</small>
+            </label>
+
+            <label class="field" for="lookahead">
+              <span class="field-label">Sentences kept synthesized ahead</span>
+              <select id="lookahead">
+                <option value="2">2 (lightest)</option>
+                <option value="3">3 (recommended for CPU / fast speeds)</option>
+                <option value="5">5</option>
+                <option value="8">8</option>
+                <option value="12">12 (largest buffer)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="toggle-list" role="group" aria-label="Reading behavior">
+            <label class="toggle-row" for="highlight">
+              <span class="toggle-copy">
+                <span class="toggle-title">Highlight the sentence being read</span>
+              </span>
+              <input type="checkbox" id="highlight" class="toggle-input" />
+            </label>
+
+            <label class="toggle-row" for="wordHighlight">
+              <span class="toggle-copy">
+                <span class="toggle-title">Highlight each word in sync with speech</span>
+              </span>
+              <input type="checkbox" id="wordHighlight" class="toggle-input" />
+            </label>
+
+            <label class="toggle-row" for="skipCitations">
+              <span class="toggle-copy">
+                <span class="toggle-title">Skip footnotes, inline citations <code>[1]</code>, and raw URLs</span>
+              </span>
+              <input type="checkbox" id="skipCitations" class="toggle-input" />
+            </label>
+
+            <label class="toggle-row" for="autoScroll">
+              <span class="toggle-copy">
+                <span class="toggle-title">Auto-scroll to keep the current sentence in view</span>
+              </span>
+              <input type="checkbox" id="autoScroll" class="toggle-input" />
+            </label>
+
+            <label class="toggle-row" for="miniPlayer">
+              <span class="toggle-copy">
+                <span class="toggle-title">Show the floating player on the page while reading</span>
+              </span>
+              <input type="checkbox" id="miniPlayer" class="toggle-input" />
+            </label>
+
+            <label class="toggle-row" for="readCode">
+              <span class="toggle-copy">
+                <span class="toggle-title">Also read code blocks (<code>&lt;pre&gt;</code>)</span>
+              </span>
+              <input type="checkbox" id="readCode" class="toggle-input" />
+            </label>
+          </div>
+        </section>
+
+        <section id="sec-engine" class="sheet-section" aria-labelledby="heading-engine">
+          <div class="section-head">
+            <h2 id="heading-engine">Engine &amp; Hardware</h2>
+            <p class="section-desc">Configure local ONNX inference, precision, and memory lifecycle.</p>
+          </div>
+
+          <div class="field-grid">
+            <label class="field" for="device">
+              <span class="field-label">Compute device</span>
+              <select id="device">
+                <option value="auto">Auto (WebGPU when available, else CPU)</option>
+                <option value="webgpu">WebGPU (GPU)</option>
+                <option value="wasm">WASM (CPU)</option>
+              </select>
+              <small id="gpu-hint" class="field-hint"></small>
+            </label>
+
+            <label class="field" for="dtype">
+              <span class="field-label">Model precision</span>
+              <select id="dtype">
+                <option value="auto">Auto (fp32 on GPU, q8 on CPU)</option>
+                <option value="fp32">fp32: best quality, ~330 MB</option>
+                <option value="fp16">fp16: ~165 MB (GPU only)</option>
+                <option value="q8">q8: great quality, ~90 MB, fast on CPU</option>
+                <option value="q4">q4: ~300 MB mixed, lower quality</option>
+                <option value="q4f16">q4f16: ~150 MB, lower quality</option>
+              </select>
+              <small class="field-hint">Changing device or precision reloads the model.</small>
+            </label>
+          </div>
+
+          <label class="field" for="idleUnload">
+            <span class="field-label">Free memory when idle</span>
+            <select id="idleUnload">
+              <option value="1">After 1 minute</option>
+              <option value="2">After 2 minutes</option>
+              <option value="5">After 5 minutes (recommended)</option>
+              <option value="15">After 15 minutes</option>
+              <option value="30">After 30 minutes</option>
+              <option value="0">Never (keep loaded and preload when Chrome starts)</option>
+            </select>
+            <small class="field-hint">The model uses roughly 0.5 to 1 GB of GPU or system memory while loaded. Reloading from the cache takes about a second.</small>
+          </label>
+
+          <div class="runtime-block">
+            <div class="runtime-head">
+              <div class="runtime-copy">
+                <div id="model-text" class="runtime-title">Model status…</div>
+                <div id="model-note" class="field-hint"></div>
+              </div>
+              <div class="btn-group">
+                <button id="btn-load" type="button" class="btn">Load model now</button>
+                <button id="btn-unload" type="button" class="btn">Unload now</button>
+                <button id="btn-reload" type="button" class="btn">Reload</button>
+              </div>
+            </div>
+            <div class="progress-track" aria-hidden="true">
+              <div id="model-bar" class="progress-fill"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="sec-shortcuts" class="sheet-section" aria-labelledby="heading-shortcuts">
+          <div class="section-head">
+            <h2 id="heading-shortcuts">Shortcuts &amp; Cache</h2>
+            <p class="section-desc">Keyboard controls and locally cached model weights.</p>
+          </div>
+
+          <table class="shortcuts">
+            <tbody>
+              <tr>
+                <td class="shortcut-keys"><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd></td>
+                <td>Read the page, or play and pause when already reading</td>
+              </tr>
+              <tr>
+                <td class="shortcut-keys"><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd></td>
+                <td>Read selected text</td>
+              </tr>
+              <tr>
+                <td class="shortcut-keys"><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>E</kbd></td>
+                <td>Pick an element to read</td>
+              </tr>
+              <tr>
+                <td class="shortcut-keys"><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd></td>
+                <td>Stop playback</td>
+              </tr>
+              <tr>
+                <td class="shortcut-keys"><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>&larr;</kbd> / <kbd>&rarr;</kbd></td>
+                <td>Previous or next sentence while reading</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <p class="field-hint shortcuts-note">
+            Customize shortcuts at <a href="#" id="shortcuts-link">chrome://extensions/shortcuts</a>. Right-click any page for "Read this page", "Start reading from here", "Read selection", and "Pick an element".
+          </p>
+
+          <div class="cache-block">
+            <div class="cache-copy">
+              <span class="field-label">Local model cache</span>
+              <div id="cache-text" class="field-hint">Cache: …</div>
+            </div>
+            <button id="btn-clear" type="button" class="btn danger">Delete cached model</button>
+          </div>
+
+          <footer class="about-block">
+            <p class="field-hint">
+              Timbre is open-source (Apache-2.0), powered by
+              <a href="https://huggingface.co/hexgrad/Kokoro-82M" target="_blank" rel="noreferrer">Kokoro-82M</a> (Apache-2.0) via
+              <a href="https://onnxruntime.ai/" target="_blank" rel="noreferrer">ONNX Runtime Web</a>, with bundled
+              <a href="https://github.com/hexgrad/misaki" target="_blank" rel="noreferrer">Misaki</a> lexicons and eSpeak-NG
+              <a href="https://github.com/xenova/phonemizer.js" target="_blank" rel="noreferrer">phonemizer</a> fallback. Model weights are downloaded once from
+              Hugging Face (<code>onnx-community/Kokoro-82M-v1.0-ONNX-timestamped</code>) and cached locally. Nothing you read ever leaves your computer.
+            </p>
+          </footer>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
