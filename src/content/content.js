@@ -1,5 +1,6 @@
 // Content script: extracts readable text, maps sentences back to DOM ranges for highlighting,
 // implements the element picker and the floating mini player.
+import { Readability, isProbablyReaderable } from "@mozilla/readability";
 import { chunkText } from "../shared/chunker.js";
 import { DEFAULT_SETTINGS, saveSettings } from "../shared/settings.js";
 
@@ -152,17 +153,20 @@ function main() {
   }
 
   const HARD_BOILERPLATE_RE =
-    /\b(mw-editsection|mw-jump-link|navbox|reflist|references|infobox|toc|table-of-contents|disqus|comment-list|comments-section|cookie-banner|cookie-consent)\b/i;
+    /\b(mw-editsection|mw-jump-link|navbox|reflist|references|infobox|toc|table-of-contents|disqus|comment-list|comments-section|comment-actions|cookie-banner|cookie-consent|author-module|author-bio|about-the-author|button-wrapper)\b/i;
   const SOFT_BOILERPLATE_RE =
     /\b(comment|comments|related|recommended|read-next|more-stories|newsletter|subscribe|signup|sign-up|share|social|promo|sponsor|advert|ad-slot|cookie|consent|breadcrumb|author-bio|byline|tag-list|tags|pagination|pager|sidebar)\b/i;
   const OK_CONTENT_RE = /\b(article|body|content|entry|main|post|story|prose|markdown|column)\b/i;
   const TRAILING_STOP_RE =
     /^(related\s+(articles|posts|stories|reading|content)|recommended(\s+for\s+you)?|read\s+next|more\s+(from\b.*|stories|like\s+this)|comments?(\s*\(\d+\))?|leave\s+a\s+(comment|reply)|subscribe(\s+to\b.*)?|sign\s+up(\s+for\b.*)?|references|external\s+links|see\s+also|further\s+reading)$/i;
+  const COPYRIGHT_FOOTER_RE = /^copyright\s*(?:©|\(c\))?\s*\d{4}\b.*all\s+rights\s+reserved/i;
+  const CTA_LINK_TEXT_RE = /^(?:subscribe|share|sign\s*up|log\s*in|sign\s*in|gift\s+(?:this\s+)?article|copy\s+link|print|save)$/i;
   const PROTECTED_TAGS = new Set(["ARTICLE", "MAIN", "P", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6"]);
 
   function elSig(el) {
     const cls = typeof el.className === "string" ? el.className : "";
-    return `${cls} ${el.id || ""}`;
+    const testId = el.getAttribute?.("data-testid") || "";
+    return `${cls} ${el.id || ""} ${testId}`;
   }
 
   function paragraphChars(el) {
@@ -191,24 +195,31 @@ function main() {
     return false;
   }
 
+  const PHOTO_CREDIT_RE =
+    /^(?:photo|image|credit|photograph|illustration|source|via|picture)\s*(?:by|:|credit)|\b(?:getty images|reuters|associated press|ap photo|shutterstock|alamy|afp|bloomberg|epa-efe)\b/i;
+
+  const INLINE_UNWRAP_TAGS = new Set([
+    "SPAN", "FONT", "B", "I", "EM", "STRONG", "SMALL", "MARK", "ABBR", "TIME", "SUB", "SUP", "CODE", "KBD", "CITE", "Q", "U", "S",
+  ]);
+
   /**
    * Collect readable blocks under `root`.
    * @param {Element} root
-   * @param {{mode:'smart'|'all', range?:Range}} opts
+   * @param {{mode:'smart'|'all', range?:Range, allow?:{kept:Set<Element>, ancestors:Set<Element>}|null}} opts
    */
-  function collectBlocks(root, { mode = "smart", range = null } = {}) {
+  function collectBlocks(root, { mode = "smart", range = null, allow = null } = {}) {
     const blocks = [];
     const seenTexts = new Set();
     const isSmart = mode === "smart" && !range;
-    const smartRoot = isSmart && (root === document.body || root === document.documentElement);
-    const rootPChars = isSmart ? Math.max(1, paragraphChars(root)) : 1;
+    const smartRoot = isSmart && !allow && (root === document.body || root === document.documentElement);
+    const rootPChars = isSmart && !allow ? Math.max(1, paragraphChars(root)) : 1;
     const host = document.querySelector(HOST_TAG);
     let proseBlocks = 0;
     let proseChars = 0;
     let stoppedTrailing = false;
 
     function isBoilerplateContainer(el) {
-      if (!isSmart || PROTECTED_TAGS.has(el.tagName)) return false;
+      if (!isSmart || allow || PROTECTED_TAGS.has(el.tagName)) return false;
       const sig = elSig(el);
       if (HARD_BOILERPLATE_RE.test(sig)) {
         // Guard: never drop a container holding >= 35% of the root's paragraph prose
@@ -228,16 +239,30 @@ function main() {
       return false;
     }
 
-    function skipEl(el) {
+    function skipEl(el, inKeptInline = false) {
       if (el === host || SKIP_TAGS.has(el.tagName)) return true;
       if (el.classList?.contains("timbre-pick-overlay") || el.classList?.contains("timbre-pick-label")) return true;
       if (isHiddenEl(el)) return true;
       if (range && !range.intersectsNode(el)) return true;
+      if (!settings.readCode && el.tagName === "PRE") return true;
+      if (isSmart && (el.tagName === "A" || el.getAttribute("role") === "button")) {
+        const txt = (el.textContent || "").trim();
+        if (txt.length <= 24 && CTA_LINK_TEXT_RE.test(txt)) return true;
+      }
+      if (allow) {
+        if (!PROTECTED_TAGS.has(el.tagName) && HARD_BOILERPLATE_RE.test(elSig(el))) return true;
+        if (el.tagName === "FIGCAPTION") {
+          const cap = (el.textContent || "").trim();
+          if (cap.length <= 160 && PHOTO_CREDIT_RE.test(cap)) return true;
+        }
+        if (allow.kept.has(el) || allow.ancestors.has(el)) return false;
+        if (inKeptInline && INLINE_UNWRAP_TAGS.has(el.tagName)) return false;
+        return true;
+      }
       const role = el.getAttribute("role");
       if (smartRoot && (STRUCTURAL_TAGS.has(el.tagName) || (role && STRUCTURAL_ROLES.has(role)))) return true;
       if (!smartRoot && isSmart && (STRUCTURAL_TAGS.has(el.tagName) || (role && STRUCTURAL_ROLES.has(role)))) return true;
       if (isBoilerplateContainer(el)) return true;
-      if (!settings.readCode && el.tagName === "PRE") return true;
       return false;
     }
 
@@ -290,8 +315,8 @@ function main() {
       return parseFloat(s.marginLeft) >= 3 || parseFloat(s.paddingLeft) >= 3 || parseFloat(s.marginRight) >= 3 || parseFloat(s.paddingRight) >= 3;
     }
 
-    function addInline(acc, el) {
-      if (skipEl(el)) return;
+    function addInline(acc, el, inKeptInline = false) {
+      if (skipEl(el, inKeptInline)) return;
       if (el.tagName === "BR") {
         accSpace(acc, el);
         return;
@@ -301,16 +326,17 @@ function main() {
       if (spaced) accSpace(acc, el);
       for (const child of renderedChildren(el)) {
         if (child.nodeType === Node.TEXT_NODE) addTextNode(acc, child);
-        else if (child.nodeType === Node.ELEMENT_NODE) addInline(acc, child);
+        else if (child.nodeType === Node.ELEMENT_NODE) addInline(acc, child, inKeptInline);
       }
       if (spaced) accSpace(acc, el);
     }
 
     function pushBlock(container, run) {
+      const inKeptInline = Boolean(allow && allow.kept.has(container));
       const acc = makeAcc();
       for (const node of run) {
         if (node.nodeType === Node.TEXT_NODE) addTextNode(acc, node);
-        else addInline(acc, node);
+        else addInline(acc, node, inKeptInline);
       }
       const b = accFinish(acc);
       if (!/[\p{L}\p{N}]/u.test(b.text)) return;
@@ -333,6 +359,8 @@ function main() {
         if (seenTexts.has(b.text)) return;
         seenTexts.add(b.text);
       }
+      // Skip standalone copyright footer notices (e.g. "Copyright © 2026 Dow Jones... All Rights Reserved. <hash>")
+      if (isSmart && b.text.length <= 240 && COPYRIGHT_FOOTER_RE.test(b.text.trim())) return;
       // Trailing boilerplate heading cutoff ("Related Articles", "Comments", "Read Next", "References", etc.)
       // Only fires after real article prose has been collected; preserves "Related Work" / "Discussion".
       if (isSmart && /^H[1-6]$/.test(container.tagName) && proseBlocks >= 2 && proseChars >= 200) {
@@ -377,10 +405,26 @@ function main() {
 
     function visit(el, isRoot = false) {
       if (stoppedTrailing) return;
+      // Check trailing boilerplate headings ("References", "See also", "External links", "Comments")
+      // BEFORE allow-list skipping so headings stripped by Readability still cut off trailing lists/citations.
+      if (isSmart && !isRoot && proseBlocks >= 2 && proseChars >= 200 && !isHiddenEl(el)) {
+        const headingEl = /^H[1-6]$/.test(el.tagName)
+          ? el
+          : el.children.length <= 3
+            ? el.querySelector(":scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6")
+            : null;
+        if (headingEl && !isHiddenEl(headingEl)) {
+          const headingTxt = (headingEl.textContent || "").replace(/\[edit\]/gi, "").trim();
+          if (TRAILING_STOP_RE.test(headingTxt)) {
+            stoppedTrailing = true;
+            return;
+          }
+        }
+      }
       if (!isRoot && skipEl(el)) return;
       let run = [];
       const flush = () => {
-        if (!stoppedTrailing && run.length) pushBlock(el, run);
+        if (!stoppedTrailing && run.length && (!allow || allow.kept.has(el))) pushBlock(el, run);
         run = [];
       };
       for (const child of renderedChildren(el)) {
@@ -466,10 +510,117 @@ function main() {
     return body;
   }
 
+  /**
+   * Hybrid Mozilla Readability extractor: clones document without mutating live DOM,
+   * stamps IDs on the clone in lockstep, lets Readability prune boilerplate, and maps
+   * surviving elements back to the live DOM so live word-by-word highlighting stays exact.
+   */
+  function extractWithReadability() {
+    try {
+      if (!isProbablyReaderable(document, { minContentLength: 80, minScore: 15, visibilityChecker: (n) => !isHiddenEl(n) })) {
+        return null;
+      }
+      const cloneDoc = document.cloneNode(true);
+      if (!cloneDoc.body) return null;
+
+      const host = document.querySelector(HOST_TAG);
+      const idToLive = new Map();
+      const toPrune = [];
+      let nextId = 1;
+
+      const rootPChars = Math.max(1, paragraphChars(document.body));
+      const walkPair = (liveEl, cloneEl) => {
+        const id = nextId++;
+        idToLive.set(id, liveEl);
+        cloneEl.setAttribute("data-timbre-rid", String(id));
+        const lc = liveEl.children;
+        const cc = cloneEl.children;
+        const len = Math.min(lc.length, cc.length);
+        for (let i = 0; i < len; i++) {
+          const lChild = lc[i];
+          const cChild = cc[i];
+          const hardJunk =
+            !PROTECTED_TAGS.has(lChild.tagName) &&
+            HARD_BOILERPLATE_RE.test(elSig(lChild)) &&
+            paragraphChars(lChild) < rootPChars * 0.35;
+          if (lChild === host || SKIP_TAGS.has(lChild.tagName) || isHiddenEl(lChild) || hardJunk) {
+            toPrune.push(cChild);
+          } else {
+            walkPair(lChild, cChild);
+          }
+        }
+      };
+      walkPair(document.body, cloneDoc.body);
+      for (const n of toPrune) n.remove();
+
+      const parsed = new Readability(cloneDoc, { keepClasses: true, charThreshold: 250 }).parse();
+      if (!parsed || !parsed.content) return null;
+
+      const parsedDoc = new DOMParser().parseFromString(parsed.content, "text/html");
+      const kept = new Set();
+      for (const el of parsedDoc.body.querySelectorAll("[data-timbre-rid]")) {
+        const liveEl = idToLive.get(Number(el.getAttribute("data-timbre-rid")));
+        if (liveEl) kept.add(liveEl);
+      }
+      if (!kept.size) return null;
+
+      // Readability moves the article headline into `parsed.title` and removes the <h1> from `parsed.content`.
+      // Re-attach the matching live visible <h1> so it's read and highlighted in document order.
+      const hasH1 = [...kept].some((el) => el.tagName === "H1");
+      if (!hasH1) {
+        const norm = (s) => s.replace(/\s+/g, " ").trim().toLowerCase();
+        const titleNorm = parsed.title ? norm(parsed.title) : "";
+        const visibleH1s = [...document.body.querySelectorAll("h1")].filter(
+          (h1) => h1 !== host && !isHiddenEl(h1) && !h1.closest("nav") && norm(h1.textContent || "").length >= 4,
+        );
+        let chosenH1 = null;
+        if (titleNorm) {
+          chosenH1 = visibleH1s.find((h1) => {
+            const h1Norm = norm(h1.textContent || "");
+            return h1Norm === titleNorm || titleNorm.startsWith(h1Norm) || h1Norm.startsWith(titleNorm);
+          });
+        }
+        // Fallback when display <h1> differs from SEO <title> (e.g. Bloomberg Features):
+        // pick the first non-logo/wordmark visible <h1> that precedes the first kept paragraph.
+        if (!chosenH1 && visibleH1s.length) {
+          const firstKeptP = [...kept].find((el) => el.tagName === "P") || [...kept].find((el) => el !== document.body && el.tagName !== "HTML");
+          chosenH1 = visibleH1s.find((h1) => {
+            const pSig = `${elSig(h1)} ${elSig(h1.parentElement || {})}`;
+            if (/\b(wordmark|logo|brand|site-title|masthead|nav)\b/i.test(pSig)) return false;
+            return !firstKeptP || Boolean(h1.compareDocumentPosition(firstKeptP) & Node.DOCUMENT_POSITION_FOLLOWING);
+          });
+        }
+        if (chosenH1) {
+          kept.add(chosenH1);
+          for (const d of chosenH1.querySelectorAll("*")) kept.add(d);
+        }
+      }
+
+      const ancestors = new Set([document.body]);
+      for (const el of kept) {
+        let p = el.parentElement;
+        while (p && p !== document.documentElement) {
+          if (ancestors.has(p)) break;
+          ancestors.add(p);
+          p = p.parentElement;
+        }
+      }
+
+      const blocks = collectBlocks(document.body, { mode: "smart", allow: { kept, ancestors } });
+      const chars = blocks.reduce((n, b) => n + b.text.length, 0);
+      return chars >= 160 ? blocks : null;
+    } catch (err) {
+      console.warn("[Timbre] Readability hybrid fallback:", err);
+      return null;
+    }
+  }
+
   function extractPage(mode) {
     mode = mode || settings.extraction || "smart";
     let blocks = [];
     if (mode === "smart") {
+      const readBlocks = extractWithReadability();
+      if (readBlocks) return readBlocks;
       const root = findMainRoot();
       blocks = collectBlocks(root, { mode: "smart" });
       const totalChars = (bs) => bs.reduce((n, b) => n + b.text.length, 0);

@@ -65,6 +65,40 @@ const PAGES = {
   "/sparse": `<!doctype html><html><body>
     <div class="card">Short status update: deployment succeeded cleanly.</div>
   </body></html>`,
+
+  "/split-article": `<!doctype html><html><head><title>Inside the Local Audio Revolution | The Daily Example</title><style>.hidden-mobile{display:none}</style></head><body>
+    <header class="site-header">
+      <nav><a href="/">Home</a><a href="/markets">Markets</a><a href="/opinion">Opinion</a></nav>
+      <div class="hero-head">
+        <h1>Inside the Local Audio Revolution</h1>
+        <span class="hidden-mobile">Inside the Local Audio Revolution</span>
+        <button>Subscribe for $1</button>
+      </div>
+    </header>
+    <div class="page-grid">
+      <div class="story-part-one">
+        <p>For decades, natural-sounding text-to-speech required sending private reading material to remote cloud servers with metered API pricing and noticeable network latency.</p>
+        <p>Recent breakthroughs in compact neural acoustics models allow an 82-million-parameter network to run right inside a desktop web browser using WebGPU or multi-threaded WebAssembly.</p>
+      </div>
+      <div class="mid-promo-banner"><p>Advertisement: Try CloudCorp Enterprise today.</p><a href="/ad1">Learn more</a><a href="/ad2">Pricing</a><a href="/ad3">Demo</a></div>
+      <figure>
+        <img src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="studio" />
+        <figcaption>Photo: Jane Doe / Getty Images</figcaption>
+      </figure>
+      <div class="story-part-two">
+        <p>By combining deterministic linguistic lexicons with timestamped phoneme durations, browsers can now highlight every spoken word directly on the live page without modifying page markup.</p>
+        <p>Readers keep full privacy over financial reports, internal memos, and personal drafts while enjoying responsive playback across newsrooms and technical documentation.</p>
+      </div>
+    </div>
+  </body></html>`,
+
+  "/shadow": `<!doctype html><html><body>
+    <div id="host"></div>
+    <script>
+      const root = document.getElementById("host").attachShadow({ mode: "open" });
+      root.innerHTML = '<article><h1>Shadow DOM Article</h1><p>Modern web component frameworks render entire articles inside open shadow roots that naive DOM cloning cannot see.</p><p>Timbre falls back cleanly to its live shadow-aware walker so every paragraph is still read aloud and highlighted.</p></article>';
+    </script>
+  </body></html>`,
 };
 
 const server = http.createServer((req, res) => {
@@ -158,7 +192,34 @@ try {
   console.log("[sparse]", sparse);
   assert(sparse.includes("deployment succeeded cleanly"), "sparse page should fall back cleanly");
 
-  console.log("\nALL 4 ADVERSARIAL EXTRACTOR TESTS PASSED!");
+  // 5. Split article with external <h1> in <header>, mid-article ad, hidden duplicate, and Getty photo credit
+  const { targetId: splitTid } = await send("Target.createTarget", { url: `http://127.0.0.1:${port}/split-article` });
+  const splitSid = await attach(splitTid);
+  await sleep(600);
+  const splitChunks = await ev(optSid, `(async () => {
+    const tabs = await chrome.tabs.query({ url: "http://127.0.0.1:${port}/split-article" });
+    const r = await chrome.tabs.sendMessage(tabs[0].id, { type: "cs:getChunks", mode: "smart" });
+    return r.chunks.map(c => c.text);
+  })()`);
+  const leakedAttrs = await ev(splitSid, `document.querySelectorAll("[data-timbre-rid]").length`);
+  await send("Target.closeTarget", { targetId: splitTid });
+  const split = splitChunks.join(" | ");
+  console.log("[split] ", split);
+  assert(leakedAttrs === 0, `expected 0 data-timbre-rid attributes on live DOM, found ${leakedAttrs}`);
+  assert(split.includes("Inside the Local Audio Revolution"), "split article should re-attach external <h1> headline");
+  assert(split.includes("For decades, natural-sounding text-to-speech"), "split article should keep part one");
+  assert(split.includes("By combining deterministic linguistic lexicons"), "split article should merge & keep part two");
+  assert(!split.includes("Subscribe for $1"), "split article should skip header button");
+  assert(!split.includes("CloudCorp Enterprise"), "split article should strip mid-article promo");
+  assert(!split.includes("Getty Images"), "split article should strip Getty photo credit figcaption");
+
+  // 6. Shadow DOM fallback
+  const shadow = await extract("/shadow");
+  console.log("[shadow]", shadow);
+  assert(shadow.includes("Shadow DOM Article"), "shadow DOM fallback should preserve heading");
+  assert(shadow.includes("live shadow-aware walker"), "shadow DOM fallback should preserve body prose");
+
+  console.log("\nALL 6 ADVERSARIAL EXTRACTOR TESTS PASSED!");
   ws.close();
 } finally {
   server.close();

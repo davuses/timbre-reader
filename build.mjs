@@ -86,9 +86,14 @@ async function stageAssets() {
   await mkdir(licDst, { recursive: true });
   await cp(path.join(ROOT, "LICENSE"), path.join(licDst, "timbre.txt"));
   await cp(path.join(ROOT, "src/engine/lexicons/MISAKI_LICENSE.txt"), path.join(licDst, "misaki.txt"));
-  for (const pkg of ["kokoro-js", "phonemizer", "onnxruntime-web"]) {
+  for (const [pkg, outName] of [
+    ["@mozilla/readability", "readability.txt"],
+    ["kokoro-js", "kokoro-js.txt"],
+    ["phonemizer", "phonemizer.txt"],
+    ["onnxruntime-web", "onnxruntime-web.txt"],
+  ]) {
     const lic = path.join(ROOT, "node_modules", pkg, "LICENSE");
-    if (existsSync(lic)) await cp(lic, path.join(licDst, `${pkg}.txt`));
+    if (existsSync(lic)) await cp(lic, path.join(licDst, outName));
   }
 }
 
