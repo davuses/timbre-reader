@@ -669,6 +669,16 @@ function main() {
   // =====================================================================
   let userScrolledAway = false;
   let lastAutoScrollAt = 0;
+  let scrollNotifyActive = false;
+  let scrollIdleTimer = 0;
+
+  function notifyScrollActivity(active) {
+    if (scrollNotifyActive === active) return;
+    scrollNotifyActive = active;
+    try {
+      chrome.runtime.sendMessage({ target: "background", type: "cs:scrollActivity", active }).catch(() => {});
+    } catch {}
+  }
 
   function markUserScrolled(e) {
     if (!lastPlayerState?.session) return;
@@ -677,6 +687,11 @@ function main() {
     if (!userScrolledAway) {
       userScrolledAway = true;
       ui.setBackVisible(true);
+    }
+    if (lastPlayerState.session.status === "playing" || lastPlayerState.session.status === "buffering") {
+      notifyScrollActivity(true);
+      clearTimeout(scrollIdleTimer);
+      scrollIdleTimer = setTimeout(() => notifyScrollActivity(false), 450);
     }
   }
   window.addEventListener("wheel", markUserScrolled, { passive: true, signal });

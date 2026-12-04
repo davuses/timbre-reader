@@ -183,6 +183,10 @@ async function handleMessage(msg, sender) {
     case "cs:control":
       return dispatchControl(msg.action, msg);
 
+    case "cs:scrollActivity":
+      chrome.runtime.sendMessage({ target: "offscreen", type: "scrollActivity", active: Boolean(msg.active) }).catch(() => {});
+      return;
+
     case "cs:getState":
       return cachedState;
 

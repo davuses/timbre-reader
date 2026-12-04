@@ -256,6 +256,32 @@ let activeSession = null;
 let synthEpoch = 0;
 let rollingRtf = null; // EMA of steady-state synthesis ms / audio ms
 const audioCache = new Map();
+let userScrolling = false;
+let scrollSafetyTimer = null;
+let scrollDeferTimer = null;
+
+function setScrollActivity(active) {
+  if (scrollSafetyTimer) {
+    clearTimeout(scrollSafetyTimer);
+    scrollSafetyTimer = null;
+  }
+  if (active) {
+    userScrolling = true;
+    // Auto-clear after 3s in case the tab closes before sending active:false
+    scrollSafetyTimer = setTimeout(() => {
+      scrollSafetyTimer = null;
+      userScrolling = false;
+      pumpQueue();
+    }, 3000);
+  } else {
+    userScrolling = false;
+    if (scrollDeferTimer) {
+      clearTimeout(scrollDeferTimer);
+      scrollDeferTimer = null;
+    }
+    pumpQueue();
+  }
+}
 
 function currentVoiceSignature() {
   const blend = cfg.blendVoice && cfg.blendVoice !== "none" ? `+${cfg.blendVoice}:${cfg.blendRatio}` : "";
@@ -367,6 +393,7 @@ function createSession({ tabId, chunks, startIndex, title }) {
     staged: [],
     prebufferTarget: 1,
     started: false,
+    refilling: true,
     consecutiveErrors: 0,
     pumping: false,
     genStats: { genMs: 0, audioSec: 0 },
@@ -387,6 +414,11 @@ function haltScheduledAudio() {
 function endPlayback(reason = "stopped", notify = true) {
   if (!activeSession) return;
   markActive();
+  userScrolling = false;
+  if (scrollDeferTimer) {
+    clearTimeout(scrollDeferTimer);
+    scrollDeferTimer = null;
+  }
   synthEpoch++;
   worker.postMessage({ type: "cancel", epoch: synthEpoch - 1 });
   haltScheduledAudio();
@@ -433,7 +465,8 @@ async function restartFromChunk(chunkIndex, { prebuffer = 1 } = {}) {
   s.generatedUpTo = -1;
   s.staged = [];
   s.started = false;
-  s.prebufferTarget = Math.max(1, Math.min(prebuffer, (cfg.lookahead ?? 2) + 1, s.items.length));
+  s.refilling = true;
+  s.prebufferTarget = Math.max(1, Math.min(prebuffer, (cfg.lookahead ?? 3) + 1, s.items.length));
   s.genStats = { genMs: 0, audioSec: 0 };
   s.status = "buffering";
   broadcastState();
@@ -487,11 +520,39 @@ async function pumpQueue() {
       const nextIdx = s.generatedUpTo + 1;
       const bufferedSec = s.started && audioCtx ? Math.max(0, s.playhead - audioCtx.currentTime) : 0;
       const lookahead = Math.max(1, Number(cfg.lookahead) || 3);
-      const maxAheadSec = lookahead <= 3 ? 24 : lookahead * 8;
+      const isWebGpu = modelState.device === "webgpu";
+      const highItems = isWebGpu ? Math.max(lookahead, 4) : lookahead;
+      const maxAheadSec = Math.max(24, highItems * 8);
 
-      if (nextIdx >= s.items.length || (s.started && (nextIdx - s.itemPos > lookahead || bufferedSec >= maxAheadSec))) {
+      if (nextIdx >= s.items.length) {
         if (s.staged.length) commitStaged();
         break;
+      }
+
+      if (s.started) {
+        const queuedAhead = nextIdx - s.itemPos;
+        if (queuedAhead > highItems || bufferedSec >= maxAheadSec) {
+          if (isWebGpu) s.refilling = false;
+          if (s.staged.length) commitStaged();
+          break;
+        }
+        // WebGPU hysteresis: stay idle on GPU until buffer drains below low-water mark (8s or <=1 chunk)
+        if (isWebGpu && !s.refilling) {
+          if (bufferedSec < 8.0 || queuedAhead <= 1) {
+            s.refilling = true;
+          } else {
+            break;
+          }
+        }
+        // Defer GPU bursts while the user is actively scrolling as long as >= 4.5s of audio is buffered
+        if (isWebGpu && userScrolling && bufferedSec >= 4.5) {
+          if (scrollDeferTimer) clearTimeout(scrollDeferTimer);
+          scrollDeferTimer = setTimeout(() => {
+            scrollDeferTimer = null;
+            pumpQueue();
+          }, Math.max(200, Math.round((bufferedSec - 4.0) * 1000)));
+          break;
+        }
       }
 
       let audio;
@@ -665,6 +726,7 @@ function applyVoiceSettingsChange() {
   s.playhead = playingNow ? playingNow.startAt + playingNow.duration + gap : ctx.currentTime + 0.02;
   s.staged = [];
   s.started = true;
+  s.refilling = true;
   s.generatedUpTo = playingNow ? s.itemPos : s.itemPos - 1;
   pumpQueue();
 }
@@ -834,6 +896,9 @@ async function handleCommand(msg) {
       return jumpRelative(-1);
     case "seekTo":
       return jumpToChunk(msg.index);
+    case "scrollActivity":
+      setScrollActivity(Boolean(msg.active));
+      return;
     case "getState":
       return buildSnapshot();
     case "preview":
