@@ -18,7 +18,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   extraction: "smart", // smart | all
   readCode: false,
   skipCitations: true,
-  lookahead: 2,
+  lookahead: 3,
   headStart: 1,
   sentenceGap: 0.16,
 });

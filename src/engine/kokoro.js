@@ -180,7 +180,8 @@ export class KokoroEngine {
     if (this.wasmPaths) ort.env.wasm.wasmPaths = this.wasmPaths;
     const hw = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 1;
     const isolated = typeof self !== "undefined" && self.crossOriginIsolated;
-    ort.env.wasm.numThreads = isolated ? (numThreads || Math.max(1, Math.min(12, hw - 1))) : 1;
+    const defaultThreads = hw >= 8 ? Math.min(8, hw - 4) : Math.max(1, hw - 1);
+    ort.env.wasm.numThreads = isolated ? (numThreads || defaultThreads) : 1;
     ort.env.wasm.proxy = false;
     if (ort.env.webgpu) ort.env.webgpu.powerPreference = "high-performance";
 

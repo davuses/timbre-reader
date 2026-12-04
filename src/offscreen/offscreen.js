@@ -486,8 +486,8 @@ async function pumpQueue() {
     while (activeSession === s && synthEpoch === myEpoch) {
       const nextIdx = s.generatedUpTo + 1;
       const bufferedSec = s.started && audioCtx ? Math.max(0, s.playhead - audioCtx.currentTime) : 0;
-      const lookahead = Math.max(1, Number(cfg.lookahead) || 2);
-      const maxAheadSec = lookahead <= 3 ? 10 : lookahead * 4;
+      const lookahead = Math.max(1, Number(cfg.lookahead) || 3);
+      const maxAheadSec = lookahead <= 3 ? 24 : lookahead * 8;
 
       if (nextIdx >= s.items.length || (s.started && (nextIdx - s.itemPos > lookahead || bufferedSec >= maxAheadSec))) {
         if (s.staged.length) commitStaged();

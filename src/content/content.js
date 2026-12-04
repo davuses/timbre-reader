@@ -670,8 +670,10 @@ function main() {
   let userScrolledAway = false;
   let lastAutoScrollAt = 0;
 
-  function markUserScrolled() {
-    if (!lastPlayerState?.session || Date.now() - lastAutoScrollAt < 650) return;
+  function markUserScrolled(e) {
+    if (!lastPlayerState?.session) return;
+    // Ignore tiny trackpad micro-jitter on wheel events; programmatic scrollBy never fires wheel/touchmove.
+    if (e?.type === "wheel" && Math.abs(e.deltaY || 0) < 4 && Math.abs(e.deltaX || 0) < 4) return;
     if (!userScrolledAway) {
       userScrolledAway = true;
       ui.setBackVisible(true);
