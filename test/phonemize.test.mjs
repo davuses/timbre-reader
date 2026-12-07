@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import zlib from "node:zlib";
 import { setLexiconLoader, phonemize, phonemizeWithWords } from "../src/engine/phonemize.js";
+import { segmentPinyin, detectOovPinyin, syllablesToEnglishKokoro } from "../src/engine/pinyin.js";
 
 const usLexicon = JSON.parse(zlib.gunzipSync(fs.readFileSync(new URL("../src/engine/lexicons/us.json.gz", import.meta.url))).toString());
 const gbLexicon = JSON.parse(zlib.gunzipSync(fs.readFileSync(new URL("../src/engine/lexicons/gb.json.gz", import.meta.url))).toString());
@@ -176,6 +177,94 @@ await check("A and B", "ˈA ænd bˈi", "a");
   assert.ok(p.includes("fˈɪfti pəɹsˈɛnt"), p);
   assert.ok(p.includes("wˈʌn pˈYnt tˈu tɹˈɪljən dˈɑləɹz"), p);
   assert.ok(p.includes("nˈIndin nˈIndiz"), p);
+}
+
+// 7. Mandarin Pinyin G2P, contextual Xi, and curated non-Pinyin romanizations (US + GB)
+{
+  // Possessive-safe Xi Jinping (straight & curly apostrophes, US & GB)
+  const xiPossText = "It is part of leader Xi Jinping’s strategy.";
+  const xiPossUs = await check(xiPossText, "ʃi ʤˈɪnpɪŋz", "a");
+  const xiSpanMap = new Map(
+    xiPossUs.wordSpans.map((w) => [xiPossText.slice(w.charStart, w.charEnd), xiPossUs.phonemes.slice(w.psStart, w.psEnd)]),
+  );
+  assert.equal(xiSpanMap.get("Xi"), "ʃi");
+  assert.equal(xiSpanMap.get("Jinping’s"), "ʤˈɪnpɪŋz");
+  assert.equal(xiSpanMap.get("strategy"), "stɹˈæɾəʤi");
+
+  await check("Xi Jinping's policy", "ʃi ʤˈɪnpɪŋz", "a");
+  await check("Xi Jinping’s policy", "ʃiː ʤˈɪnpɪŋz", "b");
+  assert.ok((await phonemize("Xi Jinping's strategy", "a")).includes("ʃi ʤˈɪnpɪŋz"));
+  assert.ok((await phonemize("Xi Jinping’s strategy", "b")).includes("ʃiː ʤˈɪnpɪŋz"));
+
+  // Contextual Xi (titles including normalized Dr./Mr./Prof., verbs, Pinyin neighbor)
+  await check("President Xi met Sarah Guo in Beijing.", "ʃi", "a");
+  await check("President Xi met Sarah Guo in Beijing.", "ɡwˈO", "a");
+  await check("President Xi met Sarah Guo in Beijing.", "ʃiː", "b");
+  await check("President Xi met Sarah Guo in Beijing.", "ɡwˈQ", "b");
+  await check("Dr. Xi spoke today.", "dˈɑktəɹ ʃi spˈOk", "a");
+  await check("Mr. Xi's speech", "mˈɪstəɹ ʃiz", "a");
+  await check("Xi said yes.", "ʃi sˈɛd", "a");
+  assert.ok((await phonemize("President Xi met Sarah Guo.", "a")).includes("ʃi"));
+  assert.ok((await phonemize("President Xi met Sarah Guo.", "a")).includes("ɡwˈO"));
+
+  // Multi-syllable & single-syllable Pinyin names + -eng / Xiaoping / Xiaomi refinements
+  await check("Deng Xiaoping visited Xi'an.", "dˈɛŋ ʃˌWpˈɪŋ", "a");
+  await check("Deng Xiaoping visited Xi'an.", "ʃˈiɑn", "a");
+  await check("Deng Xiaoping visited Xi’an.", "dˈɛŋ ʃˌWpˈɪŋ", "b");
+  await check("Deng Xiaoping visited Xi’an.", "ʃˈiɑːn", "b");
+  await check("Xiaomi launched a phone.", "ʃˈWmi", "a");
+  await check("Xiaomi’s revenue rose.", "ʃˈWmiz", "a");
+  await check("Zhang Yiming, Professor Liu, and Dr. Qian met.", "ʤˈɑŋ jˈimɪŋ", "a");
+  await check("Zhang Yiming, Professor Liu, and Dr. Qian met.", "ljˈu", "a");
+  await check("Zhang Yiming, Professor Liu, and Dr. Qian met.", "ʧjˈɛn", "a");
+  await check("Kuo, Huo, and Zuo arrived.", "kwˈO", "a");
+  await check("Kuo, Huo, and Zuo arrived.", "hwˈO", "a");
+  await check("Kuo, Huo, and Zuo arrived.", "zwˈO", "a");
+  await check("Guo's report", "ɡwˈOz", "a");
+  assert.ok((await phonemize("Deng Xiaoping and Xiaomi", "a")).includes("dˈɛŋ ʃˌWpˈɪŋ"));
+  assert.ok((await phonemize("Deng Xiaoping and Xiaomi", "a")).includes("ʃˈWmi"));
+
+  // Curated non-Pinyin romanizations (US + GB + possessives)
+  await check("Tsai, Hsieh, Hsu, Ng, and Cheung attended.", "tsˈI", "a");
+  await check("Tsai, Hsieh, Hsu, Ng, and Cheung attended.", "ʃjˈɛ", "a");
+  await check("Tsai, Hsieh, Hsu, Ng, and Cheung attended.", "ʃˈu", "a");
+  await check("Tsai, Hsieh, Hsu, Ng, and Cheung attended.", "ˈɪŋ", "a");
+  await check("Tsai, Hsieh, Hsu, Ng, and Cheung attended.", "ʧˈʌŋ", "a");
+  await check("Hsu and Tsai's paper", "ʃˈuː", "b");
+  await check("Hsu and Tsai's paper", "tsˈIz", "b");
+  await check("Ng’s lecture", "ˈɪŋz", "a");
+
+  // Negative & adversarial guards: Greek Xi, lexicon-first English collisions, non-Chinese names
+  const greekXi = await check("The Greek letter Xi is uppercase.", "zI", "a");
+  assert.ok(!greekXi.phonemes.includes("ʃi"), greekXi.phonemes);
+  const lowerXi = await check("Let xi denote the variable.", "zI", "a");
+  assert.ok(!lowerXi.phonemes.includes("ʃi"), lowerXi.phonemes);
+
+  // Lexicon-first invariant: English words & existing Misaki Pinyin entries stay intact
+  await check("Sun Microsystems and Long Island", "sˈʌn", "a");
+  await check("Sun Microsystems and Long Island", "lˈɔŋ", "a");
+  await check("Zhou and Chongqing and Nguyen", "ʤˈO", "a");
+  await check("Zhou and Chongqing and Nguyen", "ʧˌʊŋʧˈɪŋ", "a");
+  await check("Zhou and Chongqing and Nguyen", "wˈɪn", "a");
+
+  // Direct unit checks on segmentPinyin & detectOovPinyin adversarial guards
+  const isInUsDict = (w) =>
+    Object.prototype.hasOwnProperty.call(usLexicon, w) ||
+    Object.prototype.hasOwnProperty.call(usLexicon, w.toLowerCase());
+  assert.deepEqual(segmentPinyin("Henan"), ["he", "nan"]);
+  assert.deepEqual(segmentPinyin("Xi'an"), ["xi", "an"]);
+  assert.equal(detectOovPinyin("Zhenya", "met", "today", isInUsDict), null);
+  assert.equal(detectOovPinyin("Sean", "", "", isInUsDict), null);
+  assert.equal(detectOovPinyin("Cano", "", "", isInUsDict), null);
+  assert.equal(detectOovPinyin("Juana", "", "", isInUsDict), null);
+  assert.equal(detectOovPinyin("Mateo", "", "", isInUsDict), null);
+  assert.equal(detectOovPinyin("Cuomo", "", "", isInUsDict), null);
+  assert.equal(detectOovPinyin("Tanaka", "", "", isInUsDict), null);
+  assert.equal(detectOovPinyin("Zhukov", "", "", isInUsDict), null);
+  assert.equal(detectOovPinyin("xiaomi", "", "", isInUsDict), null); // lowercase guard
+  assert.equal(syllablesToEnglishKokoro(["deng"], false), "dˈɛŋ");
+  assert.equal(syllablesToEnglishKokoro(["xiao", "ping"], false), "ʃˌWpˈɪŋ");
+  assert.equal(syllablesToEnglishKokoro(["xiao", "mi"], false), "ʃˈWmi");
 }
 
 console.log("phonemize tests passed");

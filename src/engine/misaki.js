@@ -1,8 +1,16 @@
 // Misaki G2P (hexgrad/misaki, Apache-2.0) with automatic E2M-mapped eSpeak fallback.
 // - Primary lookup: bundled Misaki US/GB gold+silver lexicons (~183k/197k entries, gzip-compressed)
 // - Morphological stemming: exact Misaki -s, -ed, -ing voicing rules
-// - OOV fallback: groups adjacent unknown words/numbers into a single eSpeak-NG call
-//   (preserving phrase stress for multi-word proper nouns) and converts IPA via Misaki's E2M table.
+// - OOV fallback: conservative Mandarin Pinyin G2P before grouping remaining unknown words/numbers
+//   into a single eSpeak-NG call (preserving phrase stress) converted via Misaki's E2M table.
+
+import {
+  NON_PINYIN_OVERRIDES_US,
+  NON_PINYIN_OVERRIDES_GB,
+  isChineseXiContext,
+  detectOovPinyin,
+  syllablesToEnglishKokoro,
+} from "./pinyin.js";
 
 const US_TAUS = new Set("AIOWYiuæɑəɛɪɹʊʌ");
 const VOWELS = new Set("AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻ");
@@ -55,15 +63,18 @@ export function espeakToMisaki(ps, british = false) {
 
 // Curated case-sensitive overrides for known dictionary collisions and high-frequency proper nouns.
 const PHRASE_OVERRIDES_US = [
+  [/\bXi Jinping['’]s\b/g, "ʃi ʤˈɪnpɪŋz"],
   [/\bXi Jinping\b/g, "ʃi ʤˈɪnpɪŋ"],
   [/\bLos Angeles\b/g, "lˌɑs ˈænʤəlɪs"],
 ];
 const PHRASE_OVERRIDES_GB = [
+  [/\bXi Jinping['’]s\b/g, "ʃiː ʤˈɪnpɪŋz"],
   [/\bXi Jinping\b/g, "ʃiː ʤˈɪnpɪŋ"],
   [/\bLos Angeles\b/g, "lˌɒs ˈænʤəlɪs"],
 ];
 
 const WORD_OVERRIDES_US = {
+  ...NON_PINYIN_OVERRIDES_US,
   OpenAI: "ˈOpən ˌAˈI",
   ChatGPT: "ʧˈæt ʤˌi pˌi tˈi",
   Kokoro: "kˈOkəɹO",
@@ -79,6 +90,7 @@ const WORD_OVERRIDES_US = {
   ASML: "ˌAˌɛsˌɛmˈɛl",
 };
 const WORD_OVERRIDES_GB = {
+  ...NON_PINYIN_OVERRIDES_GB,
   OpenAI: "ˈQpən ˌAˈI",
   ChatGPT: "ʧˈæt ʤˌiː pˌiː tˈiː",
   Kokoro: "kˈQkəɹQ",
@@ -325,19 +337,29 @@ export async function phonemizeClause(clause, language, espeakFallback) {
   if (!rawTokens || rawTokens.length === 0) return "";
   const allCaps = isAllCapsContext(rawTokens, dict);
 
-  // First pass: resolve every token that hits Misaki or an override; mark OOV tokens as null
+  // First pass: resolve every token that hits Misaki, contextual Xi, or OOV Pinyin; mark remaining OOV as null
   const items = rawTokens.map((tok, idx) => {
     if (sentinels.has(tok)) return { tok, ps: sentinels.get(tok), isThe: false };
     if (tok === "a") return { tok, ps: "ɐ", isThe: false };
+    const prevTok = idx > 0 ? rawTokens[idx - 1] : "";
+    const nextTok = idx + 1 < rawTokens.length ? rawTokens[idx + 1] : "";
     if (tok === "A") {
-      const prevTok = idx > 0 ? rawTokens[idx - 1] : "";
-      const nextTok = idx + 1 < rawTokens.length ? rawTokens[idx + 1] : "";
       return { tok, ps: isLetterAContext(prevTok, nextTok, !nextTok) ? "ˈA" : "ɐ", isThe: false };
     }
     if (tok.toLowerCase() === "the") return { tok, ps: null, isThe: true };
+    if (isChineseXiContext(tok, prevTok, nextTok, clause)) {
+      const base = british ? "ʃiː" : "ʃi";
+      return { tok, ps: /['’]s$/.test(tok) ? suffixS(base, british) : base, isThe: false };
+    }
     if (/^[A-Za-z]/.test(tok) && !/\d/.test(tok)) {
       const ps = lookupWord(dict, tok, british, allCaps);
       if (ps) return { tok, ps, isThe: false };
+      const pinyinHit = detectOovPinyin(tok, prevTok, nextTok, (w) => directLookup(dict, w) !== null);
+      if (pinyinHit) {
+        let pps = syllablesToEnglishKokoro(pinyinHit.syllables, british);
+        if (pinyinHit.possessive) pps = suffixS(pps, british);
+        return { tok, ps: pps, isThe: false };
+      }
     }
     return { tok, ps: null, isThe: false };
   });
@@ -406,8 +428,12 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
     entries.filter((e) => e.kind === "word").map((e) => e.text),
     dict,
   );
+  const fullText = entries
+    .filter((e) => e.kind === "word")
+    .map((e) => (e.spoken ?? e.text).trim())
+    .join(" ");
 
-  // Resolve each entry: direct dictionary hit, pair override, "the", or OOV (ps = null)
+  // Resolve each entry: direct dictionary hit, pair override, contextual Xi, OOV Pinyin, "the", or OOV (ps = null)
   const items = entries.map((e) => ({ ...e, ps: null, isThe: false }));
 
   for (let i = 0; i < items.length; i++) {
@@ -421,13 +447,17 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
       it.ps = "";
       continue;
     }
-    // Check 2-word phrase overrides (e.g. "Xi Jinping", "Los Angeles")
+    // Check 2-word phrase overrides (e.g. "Xi Jinping", "Xi Jinping's", "Los Angeles")
     if (i + 1 < items.length && items[i + 1].kind === "word") {
       const nextSpoken = (items[i + 1].spoken ?? items[i + 1].text).trim();
-      const pairKey = `${spoken} ${nextSpoken}`;
+      const nextHasPoss = /['’]s$/.test(nextSpoken);
+      const nextBase = nextHasPoss ? nextSpoken.slice(0, -2) : nextSpoken;
+      const pairKey = `${spoken} ${nextBase}`;
       if (pairOverrides[pairKey]) {
         it.ps = pairOverrides[pairKey][0];
-        items[i + 1].ps = pairOverrides[pairKey][1];
+        items[i + 1].ps = nextHasPoss
+          ? suffixS(pairOverrides[pairKey][1], british)
+          : pairOverrides[pairKey][1];
         i++;
         continue;
       }
@@ -455,11 +485,29 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
       it.isThe = true;
       continue;
     }
-    // Single clean word: look up directly in Misaki
+    const prevWord =
+      i > 0 && items[i - 1].kind === "word" ? (items[i - 1].spoken ?? items[i - 1].text).trim() : "";
+    const nextWord =
+      i + 1 < items.length && items[i + 1].kind === "word"
+        ? (items[i + 1].spoken ?? items[i + 1].text).trim()
+        : "";
+    if (isChineseXiContext(spoken, prevWord, nextWord, fullText)) {
+      const base = british ? "ʃiː" : "ʃi";
+      it.ps = /['’]s$/.test(spoken) ? suffixS(base, british) : base;
+      continue;
+    }
+    // Single clean word: look up directly in Misaki, then conservative OOV Pinyin fallback
     if (/^[A-Za-z]+(?:['’-][A-Za-z]+)*$/.test(spoken)) {
       const hit = lookupWord(dict, spoken, british, allCaps);
       if (hit) {
         it.ps = hit;
+        continue;
+      }
+      const pinyinHit = detectOovPinyin(spoken, prevWord, nextWord, (w) => directLookup(dict, w) !== null);
+      if (pinyinHit) {
+        let pps = syllablesToEnglishKokoro(pinyinHit.syllables, british);
+        if (pinyinHit.possessive) pps = suffixS(pps, british);
+        it.ps = pps;
         continue;
       }
     }
