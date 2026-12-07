@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Timbre — Local AI Read Aloud",
   "short_name": "Timbre",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "Read any web page aloud with neural voices running 100% on your device (WebGPU or WASM) — no cloud, no account.",
   "minimum_chrome_version": "116",
   "icons": {
