@@ -114,6 +114,10 @@ const MIXED_CASE_OVERRIDES_US = {
   IT: "ˌItˈi",
   LA: "ˌɛlˈA",
   ER: "ˌiˈɑɹ",
+  IDE: "ˌIdˌiˈi",
+  COO: "sˌiˌOˈO",
+  ALS: "ˌAˌɛlˈɛs",
+  MMS: "ˌɛmˌɛmˈɛs",
 };
 const MIXED_CASE_OVERRIDES_GB = {
   US: "jˌuːˈɛs",
@@ -121,6 +125,10 @@ const MIXED_CASE_OVERRIDES_GB = {
   IT: "ˌItˈiː",
   LA: "ˌɛlˈA",
   ER: "ˌiːˈɑː",
+  IDE: "ˌIdˌiːˈiː",
+  COO: "sˌiːˌQˈQ",
+  ALS: "ˌAˌɛlˈɛs",
+  MMS: "ˌɛmˌɛmˈɛs",
 };
 
 const LETTER_A_PREV_RE =
@@ -271,7 +279,44 @@ function lookupExact(dict, word, british, allCaps = false) {
   return directLookup(dict, word);
 }
 
+function isOovInitialism(word) {
+  return /^[A-Z]{2,3}$/.test(word) || /^[B-DF-HJ-NP-TV-XZ]{4,5}$/.test(word);
+}
+
+function spellInitialism(word, dict) {
+  let out = "";
+  for (let i = 0; i < word.length; i++) {
+    const letterPs = dict[word[i]];
+    if (!letterPs) return null;
+    out += i < word.length - 1 ? letterPs.replace(/ˈ/g, "ˌ") : letterPs;
+  }
+  return out;
+}
+
+function lookupPluralInitialism(dict, word, british) {
+  // Possessive / plural on an OOV ALL-CAPS initialism:
+  // - "UK's", "UK’s", "UK'S" (after normalize_text), "FBI's", "UN's"
+  // - "APIs", "CPUs", "GPUs", "MRIs", "EEGs", "UKs" (lowercase -s only, never uppercase -S like "HTTPS"/"GPS")
+  if (word.length < 3) return null;
+  let base = null;
+  if (word.endsWith("'s") || word.endsWith("’s") || word.endsWith("'S") || word.endsWith("’S")) {
+    base = word.slice(0, -2);
+  } else if (word.endsWith("s")) {
+    base = word.slice(0, -1);
+  }
+  if (base && isOovInitialism(base) && !directLookup(dict, base)) {
+    const spelled = spellInitialism(base, dict);
+    if (spelled) return suffixS(spelled, british);
+  }
+  return null;
+}
+
 function lookupWord(dict, word, british, allCaps = false) {
+  // Check plural/possessive OOV ALL-CAPS initialisms (e.g. APIs, CPUs, UK'S) before lowercasing
+  // in directLookup, so lexicon collisions like lowercase "apis"/"cpus" never shadow them.
+  const pluralInit = lookupPluralInitialism(dict, word, british);
+  if (pluralInit) return pluralInit;
+
   const exact = lookupExact(dict, word, british, allCaps);
   if (exact) return exact;
 
@@ -290,6 +335,12 @@ function lookupWord(dict, word, british, allCaps = false) {
       base = lookupExact(dict, word.slice(0, -3) + "y", british, allCaps);
     }
     if (base) return suffixS(base, british);
+  }
+
+  // OOV ALL-CAPS initialisms (e.g. UK, EEG, ECG, EKG, MRI, ICU, UX, EV, PTSD, HTTPS)
+  if (isOovInitialism(word)) {
+    const spelled = spellInitialism(word, dict);
+    if (spelled) return spelled;
   }
 
   // Past tense -d, -ed

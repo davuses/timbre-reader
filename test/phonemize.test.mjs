@@ -321,4 +321,43 @@ await check("A and B", "ˈA ænd bˈi", "a");
   assert.equal(pDirect, pWords);
 }
 
+// 10. OOV ALL-CAPS initialisms, possessives/plurals, and hyphenated compounds (US + GB)
+{
+  // Exact user regression sentences (UK's + EEG)
+  const ukSent =
+    "while a survey by the UK’s Higher Education Policy Institute found that the use of generative AI to help with assessed work is now almost universal among students.";
+  const ukUs = await check(ukSent, "ðə jˌukˈAz hˈIəɹ", "a");
+  assert.ok(!ukUs.phonemes.includes("ˈʌks"), `UK’s must not be pronounced as 'ucks': ${ukUs.phonemes}`);
+  await check(ukSent, "ðə jˌuːkˈAz hˈIə", "b");
+
+  const eegSent = "They also found weaker EEG connectivity when some participants later wrote without AI";
+  const eegUs = await check(eegSent, "wˈikəɹ ˌiˌiʤˈi kənˌɛktˈɪvəɾi", "a");
+  assert.ok(!eegUs.phonemes.includes("ˈiɡ"), `EEG must not be pronounced as 'eeg': ${eegUs.phonemes}`);
+  await check(eegSent, "wˈiːkə ˌiːˌiːʤˈiː", "b");
+
+  // Possessives, plurals, and hyphenated compounds on OOV initialisms
+  await check("UK's economy", "jˌukˈAz", "a");
+  await check("UKs and EUs", "jˌukˈAz ænd ˌijˈuz", "a");
+  await check("the UN's charter", "ðə jˌuˈɛnz", "a");
+  await check("a UK-based firm", "jˌukˈA bˈAst", "a");
+  await check("EEG-based scans and EEGs", "ˌiˌiʤˈi bˈAst skˈænz ænd ˌiˌiʤˈiz", "a");
+  await check("APIs, CPUs, GPUs, MRIs, URLs, KPIs, and EVs", "ˌApˌiˈIz, sˌipˌijˈuz, ʤˌipˌijˈuz, ˌɛmˌɑɹˈIz, jˌuˌɑɹˈɛlz, kˌApˌiˈIz, ænd ˌivˈiz", "a");
+  await check("UX's impact on UI", "jˌuˈɛksᵻz", "a");
+  await check("UX's impact on UI", "jˌuːˈɛksɪz", "b");
+
+  // Other OOV 2-3 letter & 4-5 consonant initialisms
+  await check("ECG, EKG, ICU, AGI, CLI, NYC, UAE, EPA, UFC, ESG, DEI, SEO, ERP, OTT", "ˌisˌiʤˈi, ˌikˌAʤˈi, ˌIsˌijˈu, ˌAʤˌiˈI, sˌiˌɛlˈI, ˌɛnwˌIsˈi, jˌuˌAˈi, ˌipˌiˈA, jˌuˌɛfsˈi, ˌiˌɛsʤˈi, dˌiˌiˈI, ˌɛsˌiˈO, ˌiˌɑɹpˈi, ˌOtˌitˈi", "a");
+  await check("PTSD, ADHD, HTML, HTTPS, GDPR", "pˌitˌiˌɛsdˈi, ˌAdˌiˌAʧdˈi, ˌAʧtˌiˌɛmˈɛl, ˌAʧtˌitˌipˌiˈɛs, ʤˌidˌipˌiˈɑɹ", "a");
+
+  // Mixed-case collision overrides
+  await check("open the IDE", "ði ˌIdˌiˈi", "a");
+  await check("open the IDE", "ði ˌIdˌiːˈiː", "b");
+  await check("the COO spoke", "ðə sˌiˌOˈO", "a");
+  await check("ALS research", "ˌAˌɛlˈɛs", "a");
+  await check("an MMS message", "ˌɛmˌɛmˈɛs", "a");
+
+  // Negative guards: pronounceable acronyms remain spoken as words
+  await check("NASA, NATO, JSON, YAML, OLED, STEM, COVID", "nˈæsə, nˈAɾO, ʤˈAsˈɑn, jˈæmᵊl, ˈOlˌɛd, stˈɛm, kˈOvˌɪd", "a");
+}
+
 console.log("phonemize tests passed");
