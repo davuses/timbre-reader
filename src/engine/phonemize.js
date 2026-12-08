@@ -3,7 +3,6 @@
 // eSpeak-NG ("phonemizer") fallback for out-of-vocabulary words, proper nouns, and numbers.
 import { phonemize as espeakng } from "phonemizer";
 import {
-  phonemizeClause,
   phonemizeEntries,
   espeakToMisaki,
   postProcessPhonemes,
@@ -329,29 +328,24 @@ async function espeakRaw(text, lang) {
  * @param {string} text
  * @param {"a"|"b"} language "a" = American English, "b" = British English
  */
-export async function phonemize(text, language = "a", norm = true) {
-  if (norm) text = normalize_text(text);
-  const sections = split(text, PUNCTUATION_PATTERN);
+export async function phonemize(text, language = "a") {
+  const { phonemes } = await phonemizeWithWords(text, language, { skipCitations: false, appendTerminal: false });
+  return phonemes;
+}
+
+async function phonemizeEspeakFallback(text, language = "a") {
+  const normalized = normalize_text(text).replace(/["“”«»]/g, "");
+  const sections = split(normalized, PUNCTUATION_PATTERN);
   const british = language === "b";
   const lang = british ? "en" : "en-us";
-
-  let useMisaki = true;
-  try {
-    await loadLexicon(language);
-  } catch {
-    useMisaki = false;
-  }
-
   const ps = (
     await Promise.all(
       sections.map(async ({ match, text: seg }) => {
         if (match) return seg;
-        if (useMisaki) return phonemizeClause(seg, language, espeakRaw);
         return espeakToMisaki(await espeakRaw(seg, lang), british);
       }),
     )
   ).join("");
-
   return postProcessPhonemes(ps, language).trim();
 }
 
@@ -379,21 +373,47 @@ const RAW_SCAN_RE = new RegExp(
     String.raw`(?<![A-Za-z0-9])\.\d+`,
     // Standard words, numbers, contractions, hyphenated/dotted tokens
     String.raw`[A-Za-z0-9]+(?:['’.:-][A-Za-z0-9]+)*`,
-    // Punctuation runs
-    String.raw`[;:,.!?¡¿—…"«»“”(){}\[\]]+`,
+    // Punctuation runs (including en-dash and standalone curly single quotes)
+    String.raw`[;:,.!?¡¿—–…"«»“”‘’(){}\[\]]+`,
   ].join("|"),
   "g",
 );
+
+/**
+ * Normalize a punctuation run for Kokoro prosody:
+ * - Strip quotation marks and non-vocab brackets (which trigger unnatural 330-390ms dialogue pauses
+ *   around inline book titles, scare quotes, and embedded phrases in web prose)
+ * - Convert spaced en-dashes to em-dashes (in Kokoro's vocab)
+ * - Preserve leading space before opening brackets and spaced dashes so punctuation is never glued to words
+ */
+function normalizePunctToken(rawTok, hasSpaceBefore, hasSpaceAfter) {
+  // Strip quotation marks and curly/square brackets not in Kokoro's vocabulary
+  let cleaned = rawTok.replace(/["“”‘’«»{}\[\]]/g, "");
+  // Convert standalone en-dash to em-dash (Kokoro has "—" in VOCAB, not "–")
+  if (hasSpaceBefore || hasSpaceAfter) cleaned = cleaned.replace(/–/g, "—");
+  else cleaned = cleaned.replace(/–/g, "");
+  // Collapse duplicate punctuation runs left after stripping
+  cleaned = cleaned.replace(/([,;:])\1+/g, "$1");
+  if (!cleaned) return "";
+
+  const leadSpace = hasSpaceBefore && /^[(\u2014]/.test(cleaned) ? " " : "";
+  const trailSpace = hasSpaceAfter && !/^\($/.test(cleaned) ? " " : "";
+  return leadSpace + cleaned + trailSpace;
+}
 
 /**
  * Phonemize raw chunk text while returning character-exact word spans in the original chunk string.
  * Applies citation/URL skipping cleanly without shifting DOM character offsets.
  * @param {string} text
  * @param {"a"|"b"} language
- * @param {{skipCitations?: boolean}} [opts]
+ * @param {{skipCitations?: boolean, isFinal?: boolean, appendTerminal?: boolean}} [opts]
  * @returns {Promise<{phonemes: string, wordSpans: {charStart:number, charEnd:number, psStart:number, psEnd:number}[]}>}
  */
-export async function phonemizeWithWords(text, language = "a", { skipCitations = true } = {}) {
+export async function phonemizeWithWords(
+  text,
+  language = "a",
+  { skipCitations = true, isFinal = true, appendTerminal = true } = {},
+) {
   const edits = cleanSpeechSpans(text, { skipCitations });
   const entries = [];
 
@@ -405,10 +425,13 @@ export async function phonemizeWithWords(text, language = "a", { skipCitations =
       const tok = m[0];
       const charStart = from + m.index;
       const charEnd = charStart + tok.length;
-      if (/^[;:,.!?¡¿—…"«»“”(){}\[\]]+$/.test(tok)) {
-        // Preserve trailing space after punctuation for natural pauses
+      if (/^[;:,.!?¡¿—–…"«»“”‘’(){}\[\]]+$/.test(tok)) {
+        const hasSpaceBefore = charStart > from && /\s/.test(text[charStart - 1]);
         const hasSpaceAfter = charEnd < to && /\s/.test(text[charEnd]);
-        entries.push({ kind: "punct", text: tok + (hasSpaceAfter ? " " : ""), charStart, charEnd });
+        const normPunct = normalizePunctToken(tok, hasSpaceBefore, hasSpaceAfter);
+        if (normPunct) {
+          entries.push({ kind: "punct", text: normPunct, charStart, charEnd });
+        }
       } else {
         entries.push({ kind: "word", text: tok, charStart, charEnd });
       }
@@ -520,9 +543,11 @@ export async function phonemizeWithWords(text, language = "a", { skipCitations =
     e.spoken = norm;
   }
 
-  // Ensure terminal punctuation closes prosody cleanly (matching toSpeechText behavior)
-  if (entries.length > 0 && entries[entries.length - 1].kind === "word") {
-    entries.push({ kind: "punct", text: ".", charStart: text.length, charEnd: text.length });
+  // Ensure terminal punctuation matches whether this unit finishes a sentence or continues mid-sentence.
+  // Full sentences without punctuation get "." for clean falling closure; non-final mid-sentence fragments
+  // get "," for light continuing prosody (never a full-stop falling cadence).
+  if (appendTerminal && entries.length > 0 && entries[entries.length - 1].kind === "word") {
+    entries.push({ kind: "punct", text: isFinal ? "." : ",", charStart: text.length, charEnd: text.length });
   }
 
   let useMisaki = true;
@@ -533,7 +558,7 @@ export async function phonemizeWithWords(text, language = "a", { skipCitations =
   }
 
   if (!useMisaki) {
-    const fallbackPs = await phonemize(text, language, true);
+    const fallbackPs = await phonemizeEspeakFallback(text, language);
     return { phonemes: fallbackPs, wordSpans: [] };
   }
 

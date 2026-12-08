@@ -20,7 +20,6 @@ export const DEFAULT_SETTINGS = Object.freeze({
   skipCitations: true,
   lookahead: 3,
   headStart: 1,
-  sentenceGap: 0.16,
 });
 
 export async function getSettings() {

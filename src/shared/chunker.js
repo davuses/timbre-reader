@@ -1,8 +1,7 @@
 // Sentence segmentation, chunk capping, and speech-only citation/URL cleaning.
 // Preserves exact character spans [start, end) into the source block for DOM range highlighting.
 
-const MAX_CHUNK_CHARS = 300;
-const SHORT_SENTENCE_MERGE_CHARS = 40;
+const MAX_CHUNK_CHARS = 400;
 
 const ABBREV_SET = new Set([
   "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "sgt", "col", "gen", "rep", "sen", "gov", "lt", "maj", "capt",
@@ -70,14 +69,19 @@ function splitLongSpan(text, span) {
     const minCut = Math.floor(MAX_CHUNK_CHARS * 0.4);
     let splitAt = -1;
 
-    for (const [pattern, includeChar] of [
-      [/[;:—–]\s[^;:—–]*$/, true],
-      [/,\s[^,]*$/, true],
+    for (const [pattern, includePunct] of [
+      [/[;:—–]["'”’)\]]*\s[^;:—–]*$/, true],
+      [/,["'”’)\]]*\s[^,]*$/, true],
       [/\s\S*$/, false],
     ]) {
       const m = slice.match(pattern);
       if (m && m.index > minCut) {
-        splitAt = m.index + (includeChar ? 1 : 0);
+        if (includePunct) {
+          const wsRel = m[0].search(/\s/);
+          splitAt = m.index + (wsRel > 0 ? wsRel : 1);
+        } else {
+          splitAt = m.index;
+        }
         break;
       }
     }
@@ -94,23 +98,101 @@ function splitLongSpan(text, span) {
   return result;
 }
 
-/** Segment text into synthesis-friendly chunks [{ start, end, text }]. */
+/** Segment text into 1-sentence synthesis chunks [{ start, end, text }] (splitting only >400-char sentences). */
 export function chunkText(text) {
   const rawSpans = splitSentences(text).flatMap((s) => (s.end - s.start > MAX_CHUNK_CHARS ? splitLongSpan(text, s) : [s]));
-  const merged = [];
 
-  for (const s of rawSpans) {
-    const prev = merged[merged.length - 1];
-    if (prev && prev.end - prev.start < SHORT_SENTENCE_MERGE_CHARS && s.end - prev.start <= MAX_CHUNK_CHARS) {
-      prev.end = s.end;
-    } else {
-      merged.push({ start: s.start, end: s.end });
+  return rawSpans
+    .map((c) => ({ start: c.start, end: c.end, text: text.slice(c.start, c.end) }))
+    .filter((c) => /[\p{L}\p{N}]/u.test(c.text));
+}
+
+/**
+ * Split an over-budget sentence into balanced, natural sub-clauses under `maxChars` while preserving exact
+ * `charOffset` into the original sentence (for word-level DOM highlight alignment) and classifying each
+ * split boundary (`"sentence" | "strong" | "comma" | "conjunction" | "space" | "final"`).
+ * Prioritizes real punctuation over bare-word splits so tight grammatical phrases stay intact.
+ */
+export function splitClauses(sentence, maxChars = 165) {
+  if (!sentence || sentence.length <= maxChars) {
+    return [{ text: sentence, charOffset: 0, boundary: "final" }];
+  }
+  const slices = [];
+  const minHead = Math.min(40, Math.floor(maxChars * 0.25));
+  const minTail = Math.min(40, Math.floor(maxChars * 0.25));
+  const searchLimit = maxChars + 6;
+  let cursor = 0;
+  while (cursor < sentence.length && /\s/.test(sentence[cursor])) cursor++;
+
+  const TIERS = [
+    ["sentence", /[.!?…]+["'”’)\]]*\s/g],
+    ["strong", /[;:—–]["'”’)\]]*\s/g],
+    ["comma", /,["'”’)\]]*\s/g],
+    [
+      "conjunction",
+      /\s(?:and|but|or|yet|so|while|when|where|which|because|although|though|before|after|since|until|unless)\s/gi,
+    ],
+  ];
+
+  while (sentence.length - cursor > maxChars) {
+    const rest = sentence.slice(cursor);
+    const numParts = Math.ceil(rest.length / maxChars);
+    const idealCut = Math.min(maxChars, Math.round(rest.length / numParts));
+    const windowStr = rest.slice(0, searchLimit);
+    let cutAt = -1;
+    let boundaryKind = "space";
+
+    for (const [kind, pattern] of TIERS) {
+      pattern.lastIndex = 0;
+      let bestDist = Infinity;
+      let m;
+      while ((m = pattern.exec(windowStr)) !== null) {
+        const boundary = kind === "conjunction" ? m.index + 1 : m.index + m[0].length;
+        if (boundary >= minHead && rest.length - boundary >= minTail && boundary <= maxChars + 4) {
+          const dist = Math.abs(boundary - idealCut);
+          if (dist < bestDist) {
+            bestDist = dist;
+            cutAt = boundary;
+            boundaryKind = kind;
+          }
+        }
+      }
+      if (cutAt > 0) break;
     }
+
+    // Fallback: whitespace closest to idealCut within maxChars so WebGPU never exceeds the VRAM bucket cap
+    if (cutAt < 0) {
+      let bestDist = Infinity;
+      for (let idx = minHead; idx <= Math.min(maxChars, rest.length - minTail); idx++) {
+        if (rest[idx] === " ") {
+          const dist = Math.abs(idx + 1 - idealCut);
+          if (dist < bestDist) {
+            bestDist = dist;
+            cutAt = idx + 1;
+            boundaryKind = "space";
+          }
+        }
+      }
+      if (cutAt < 0) {
+        const spaceIdx = rest.lastIndexOf(" ", maxChars);
+        if (spaceIdx >= minHead && rest.length - spaceIdx >= 16) {
+          cutAt = spaceIdx + 1;
+          boundaryKind = "space";
+        } else {
+          break;
+        }
+      }
+    }
+
+    const segment = rest.slice(0, cutAt).trimEnd();
+    if (segment) slices.push({ text: segment, charOffset: cursor, boundary: boundaryKind });
+    cursor += cutAt;
+    while (cursor < sentence.length && /\s/.test(sentence[cursor])) cursor++;
   }
 
-  return merged
-    .map((c) => ({ ...c, text: text.slice(c.start, c.end) }))
-    .filter((c) => /[\p{L}\p{N}]/u.test(c.text));
+  const tail = sentence.slice(cursor).trimEnd();
+  if (tail) slices.push({ text: tail, charOffset: cursor, boundary: "final" });
+  return slices.length ? slices : [{ text: sentence, charOffset: 0, boundary: "final" }];
 }
 
 // Speech-only cleanup patterns: inline citation brackets, parenthesized URLs, and bare URLs.

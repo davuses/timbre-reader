@@ -1,8 +1,9 @@
 // Timbre Offscreen Audio Coordinator: manages the synthesis worker, adaptive zero-stutter
 // Web Audio scheduling queue, MediaSession controls, preview playback, and idle model unloading.
 import { DEFAULT_SETTINGS, resolveModelConfig } from "../shared/settings.js";
+import { splitClauses } from "../shared/chunker.js";
 import { VOICES } from "../shared/voices.js";
-import { SAMPLE_RATE } from "../engine/audio.js";
+import { SAMPLE_RATE, computePauseSec } from "../engine/audio.js";
 
 const MSG_TARGET = "offscreen";
 const CACHE_NAME = "transformers-cache";
@@ -252,6 +253,21 @@ function getAudioContext() {
 }
 
 // --- Playback session & adaptive prebuffer queue ---
+const WEBGPU_BASE_CLAUSE_CHARS = 165; // ~27 MB peak tensor at 1.0x (safely below ORT WebGPU's 32 MB bucket cliff)
+const WEBGPU_MAX_CLAUSE_CHARS = 340; // Hard cap even at 2.0x speed
+const WASM_MAX_CLAUSE_CHARS = 400; // Fits comfortably inside Kokoro's 509-token context window
+const WEBGPU_HIGH_SEC = 150; // Deep RAM buffer (~2.5 min ≈ 14 MB) so GPU stays 100% idle while scrolling
+const WEBGPU_HIGH_ITEMS = 24;
+const WEBGPU_LOW_SEC = 45; // Hysteresis wake-up mark (~105s of 0%-GPU headroom after each refill)
+const WEBGPU_SCROLL_FLOOR_SEC = 6.0; // Defer & preempt WebGPU while scrolling down to 6s safety floor
+const WEBGPU_INTER_CHUNK_GAP_MS = 220; // Compositor breathing room between background WebGPU chunks
+const WEBGPU_STAGE_YIELD_MS = 24; // Brief inter-stage yield inside worker during background refills
+
+function webGpuClauseCap(speed = cfg.speed) {
+  const s = Math.max(0.5, Math.min(2.0, Number(speed) || 1.0));
+  return Math.max(95, Math.min(WEBGPU_MAX_CLAUSE_CHARS, Math.round(WEBGPU_BASE_CLAUSE_CHARS * s)));
+}
+
 let activeSession = null;
 let synthEpoch = 0;
 let rollingRtf = null; // EMA of steady-state synthesis ms / audio ms
@@ -259,6 +275,64 @@ const audioCache = new Map();
 let userScrolling = false;
 let scrollSafetyTimer = null;
 let scrollDeferTimer = null;
+let gapWakeFn = null;
+let lastGpuGatePaused = false;
+let lastGpuStageYieldMs = 0;
+
+function currentBufferedSec() {
+  return activeSession?.started && audioCtx ? Math.max(0, activeSession.playhead - audioCtx.currentTime) : 0;
+}
+
+function wakeInterChunkGap() {
+  if (gapWakeFn) {
+    const fn = gapWakeFn;
+    gapWakeFn = null;
+    fn();
+  }
+}
+
+function waitCompositorGap(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (gapWakeFn === done) gapWakeFn = null;
+      resolve();
+    }, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    gapWakeFn = done;
+  });
+}
+
+function resetGpuGate() {
+  lastGpuGatePaused = false;
+  lastGpuStageYieldMs = 0;
+  worker.postMessage({ type: "gpuGate", paused: false, stageYieldMs: 0 });
+}
+
+function syncGpuGate() {
+  if (modelState.device !== "webgpu") return;
+  const buf = currentBufferedSec();
+  const shouldPause = Boolean(activeSession?.started && userScrolling && buf >= WEBGPU_SCROLL_FLOOR_SEC);
+  const stageYieldMs = activeSession?.started && buf >= 10.0 ? WEBGPU_STAGE_YIELD_MS : 0;
+  const maxPauseMs = shouldPause ? Math.max(800, Math.min(10_000, Math.round((buf - 5.2) * 1000))) : 0;
+  if (shouldPause !== lastGpuGatePaused || stageYieldMs !== lastGpuStageYieldMs) {
+    lastGpuGatePaused = shouldPause;
+    lastGpuStageYieldMs = stageYieldMs;
+    worker.postMessage({ type: "gpuGate", paused: shouldPause, stageYieldMs, maxPauseMs });
+  }
+}
+
+function armScrollFloorTimer(buf) {
+  if (scrollDeferTimer) clearTimeout(scrollDeferTimer);
+  const delayMs = Math.max(250, Math.round((buf - (WEBGPU_SCROLL_FLOOR_SEC - 0.5)) * 1000));
+  scrollDeferTimer = setTimeout(() => {
+    scrollDeferTimer = null;
+    syncGpuGate();
+    pumpQueue();
+  }, delayMs);
+}
 
 function setScrollActivity(active) {
   if (scrollSafetyTimer) {
@@ -267,18 +341,26 @@ function setScrollActivity(active) {
   }
   if (active) {
     userScrolling = true;
-    // Auto-clear after 3s in case the tab closes before sending active:false
+    wakeInterChunkGap();
+    syncGpuGate();
+    const buf = currentBufferedSec();
+    if (modelState.device === "webgpu" && activeSession?.started && buf >= WEBGPU_SCROLL_FLOOR_SEC) {
+      armScrollFloorTimer(buf);
+    }
+    // Auto-clear after 4.5s if the tab closes before sending active:false (content script sends heartbeats while scrolling)
     scrollSafetyTimer = setTimeout(() => {
       scrollSafetyTimer = null;
       userScrolling = false;
+      syncGpuGate();
       pumpQueue();
-    }, 3000);
+    }, 4500);
   } else {
     userScrolling = false;
     if (scrollDeferTimer) {
       clearTimeout(scrollDeferTimer);
       scrollDeferTimer = null;
     }
+    syncGpuGate();
     pumpQueue();
   }
 }
@@ -289,50 +371,25 @@ function currentVoiceSignature() {
   return `${cfg.voice}${blend}@${cfg.speed}${citeFlag}`;
 }
 
-/** Split long opening sentences (>90 chars) at clause pauses for instant time-to-first-audio. */
-function splitOpeningClauses(sentence) {
-  if (sentence.length <= 90) return [{ text: sentence, charOffset: 0 }];
-  const slices = [];
-  let cursor = 0;
-  while (cursor < sentence.length && /\s/.test(sentence[cursor])) cursor++;
-
-  while (sentence.length - cursor > 90) {
-    const rest = sentence.slice(cursor);
-    const windowStr = rest.slice(0, 96);
-    let cutAt = -1;
-    for (const pattern of [/[;:—–]\s/g, /,\s/g]) {
-      let m;
-      while ((m = pattern.exec(windowStr)) !== null) {
-        if (m.index >= 35 && rest.length - (m.index + m[0].length) >= 25) {
-          cutAt = m.index + m[0].length;
-        }
-      }
-      if (cutAt > 0) break;
-    }
-    if (cutAt < 0) break;
-    const segment = rest.slice(0, cutAt).trimEnd();
-    if (segment) slices.push({ text: segment, charOffset: cursor });
-    cursor += cutAt;
-    while (cursor < sentence.length && /\s/.test(sentence[cursor])) cursor++;
-  }
-
-  const tail = sentence.slice(cursor).trimEnd();
-  if (tail) slices.push({ text: tail, charOffset: cursor });
-  return slices.length ? slices : [{ text: sentence, charOffset: 0 }];
-}
-
 function buildQueueItems(chunks, startIndex) {
+  const isWebGpu = modelState.device === "webgpu";
+  const maxChars = isWebGpu ? webGpuClauseCap(cfg.speed) : WASM_MAX_CLAUSE_CHARS;
   const queue = [];
   for (let ci = startIndex; ci < chunks.length; ci++) {
     const chunk = chunks[ci];
-    const parts = ci <= startIndex + 1 ? splitOpeningClauses(chunk.text) : [{ text: chunk.text, charOffset: 0 }];
+    const parts = splitClauses(chunk.text, maxChars);
+    // Pin Kokoro's length-indexed voice style vector to the whole sentence length whenever a
+    // long sentence splits, preventing timbre/pace jumps between clauses.
+    const sentenceStyleIdx = parts.length > 1 ? Math.min(509, chunk.text.length) : null;
     for (let si = 0; si < parts.length; si++) {
       queue.push({
         chunkIdx: ci,
         subIdx: si,
         text: parts[si].text,
         charOffset: parts[si].charOffset,
+        boundary: parts[si].boundary,
         isLastOfChunk: si === parts.length - 1,
+        styleIndex: sentenceStyleIdx,
         kind: chunk.kind || "other",
         isBlockEnd: Boolean(chunk.isBlockEnd),
       });
@@ -342,11 +399,7 @@ function buildQueueItems(chunks, startIndex) {
 }
 
 function pauseBetweenItems(item) {
-  if (!item?.isLastOfChunk) return 0.03;
-  const base = cfg.sentenceGap ?? 0.16;
-  if (item.kind === "heading") return Math.max(base, 0.36);
-  if (item.isBlockEnd) return Math.max(base, 0.24);
-  return base;
+  return computePauseSec(item, cfg.speed);
 }
 
 // --- OS MediaSession integration ---
@@ -415,11 +468,18 @@ function endPlayback(reason = "stopped", notify = true) {
   if (!activeSession) return;
   markActive();
   userScrolling = false;
+  wakeInterChunkGap();
+  if (scrollSafetyTimer) {
+    clearTimeout(scrollSafetyTimer);
+    scrollSafetyTimer = null;
+  }
   if (scrollDeferTimer) {
     clearTimeout(scrollDeferTimer);
     scrollDeferTimer = null;
   }
   synthEpoch++;
+  lastGpuGatePaused = false;
+  lastGpuStageYieldMs = 0;
   worker.postMessage({ type: "cancel", epoch: synthEpoch - 1 });
   haltScheduledAudio();
   const prev = activeSession;
@@ -450,7 +510,10 @@ async function beginPlayback(payload) {
 async function restartFromChunk(chunkIndex, { prebuffer = 1 } = {}) {
   if (!activeSession) return;
   markActive();
+  wakeInterChunkGap();
   synthEpoch++;
+  lastGpuGatePaused = false;
+  lastGpuStageYieldMs = 0;
   worker.postMessage({ type: "cancel", epoch: synthEpoch - 1 });
   haltScheduledAudio();
 
@@ -475,7 +538,7 @@ async function restartFromChunk(chunkIndex, { prebuffer = 1 } = {}) {
 
 async function synthesizeItem(itemIdx, myEpoch) {
   const item = activeSession.items[itemIdx];
-  const cacheKey = `${item.chunkIdx}:${item.subIdx}|${currentVoiceSignature()}`;
+  const cacheKey = `${item.chunkIdx}:${item.subIdx}:${item.text.length}|${currentVoiceSignature()}`;
   const cached = audioCache.get(cacheKey);
   if (cached) return { audio: cached.audio, words: cached.words, ms: 0 };
 
@@ -490,6 +553,8 @@ async function synthesizeItem(itemIdx, myEpoch) {
       blendVoice: cfg.blendVoice,
       blendRatio: cfg.blendRatio,
       skipCitations: cfg.skipCitations !== false,
+      isFinal: item.isLastOfChunk,
+      styleIndex: item.styleIndex ?? null,
     },
   });
 
@@ -518,11 +583,11 @@ async function pumpQueue() {
   try {
     while (activeSession === s && synthEpoch === myEpoch) {
       const nextIdx = s.generatedUpTo + 1;
-      const bufferedSec = s.started && audioCtx ? Math.max(0, s.playhead - audioCtx.currentTime) : 0;
+      const bufferedSec = currentBufferedSec();
       const lookahead = Math.max(1, Number(cfg.lookahead) || 3);
       const isWebGpu = modelState.device === "webgpu";
-      const highItems = isWebGpu ? Math.max(lookahead, 4) : lookahead;
-      const maxAheadSec = Math.max(24, highItems * 8);
+      const highItems = isWebGpu ? Math.max(lookahead, WEBGPU_HIGH_ITEMS) : lookahead;
+      const maxAheadSec = isWebGpu ? WEBGPU_HIGH_SEC : Math.max(24, lookahead * 8);
 
       if (nextIdx >= s.items.length) {
         if (s.staged.length) commitStaged();
@@ -536,24 +601,23 @@ async function pumpQueue() {
           if (s.staged.length) commitStaged();
           break;
         }
-        // WebGPU hysteresis: stay idle on GPU until buffer drains below low-water mark (8s or <=1 chunk)
+        // WebGPU deep hysteresis: stay 100% idle on GPU until buffer drains below low-water mark (45s or <=3 clauses)
         if (isWebGpu && !s.refilling) {
-          if (bufferedSec < 8.0 || queuedAhead <= 1) {
+          if (bufferedSec < WEBGPU_LOW_SEC || queuedAhead <= 3) {
             s.refilling = true;
           } else {
             break;
           }
         }
-        // Defer GPU bursts while the user is actively scrolling as long as >= 4.5s of audio is buffered
-        if (isWebGpu && userScrolling && bufferedSec >= 4.5) {
-          if (scrollDeferTimer) clearTimeout(scrollDeferTimer);
-          scrollDeferTimer = setTimeout(() => {
-            scrollDeferTimer = null;
-            pumpQueue();
-          }, Math.max(200, Math.round((bufferedSec - 4.0) * 1000)));
+        // Defer WebGPU bursts while the user is scrolling as long as >= 6.0s of audio is buffered
+        if (isWebGpu && userScrolling && bufferedSec >= WEBGPU_SCROLL_FLOOR_SEC) {
+          syncGpuGate();
+          armScrollFloorTimer(bufferedSec);
           break;
         }
       }
+
+      syncGpuGate();
 
       let audio;
       let words = [];
@@ -610,6 +674,14 @@ async function pumpQueue() {
 
       if (s.started || s.staged.length >= s.prebufferTarget) commitStaged();
       else broadcastState();
+
+      // Inter-chunk compositor breathing room during WebGPU background refills so Chrome stays locked at high refresh rates
+      if (isWebGpu && s.started && activeSession === s && synthEpoch === myEpoch && nextIdx + 1 < s.items.length) {
+        const postBuf = currentBufferedSec();
+        if (postBuf >= 5.0 && postBuf < maxAheadSec && !userScrolling) {
+          await waitCompositorGap(postBuf >= 10.0 ? WEBGPU_INTER_CHUNK_GAP_MS : 100);
+        }
+      }
     }
   } finally {
     if (activeSession === s) {
@@ -657,6 +729,17 @@ function advanceAfterItem(finishedIdx) {
   const next = finishedIdx + 1;
   if (next >= s.items.length) {
     markActive();
+    userScrolling = false;
+    wakeInterChunkGap();
+    if (scrollSafetyTimer) {
+      clearTimeout(scrollSafetyTimer);
+      scrollSafetyTimer = null;
+    }
+    if (scrollDeferTimer) {
+      clearTimeout(scrollDeferTimer);
+      scrollDeferTimer = null;
+    }
+    resetGpuGate();
     s.status = "ended";
     activeSession = null;
     audioCache.clear();
@@ -705,10 +788,13 @@ function jumpToChunk(index) {
   restartFromChunk(Math.min(activeSession.chunks.length - 1, Math.max(0, index)));
 }
 
-function applyVoiceSettingsChange() {
+function applyVoiceSettingsChange({ speedChanged = false } = {}) {
   if (!activeSession) return;
   const s = activeSession;
+  wakeInterChunkGap();
   synthEpoch++;
+  lastGpuGatePaused = false;
+  lastGpuStageYieldMs = 0;
   worker.postMessage({ type: "cancel", epoch: synthEpoch - 1 });
 
   const playingNow = s.sources.get(s.itemPos);
@@ -721,8 +807,22 @@ function applyVoiceSettingsChange() {
     s.sources.delete(idx);
   }
 
+  // On WebGPU, speed changes alter the safe output-duration clause cap, so rebuild upcoming chunks
+  if (speedChanged && modelState.device === "webgpu" && s.items.length) {
+    const curItem = s.items[s.itemPos];
+    if (curItem) {
+      let endOfCurChunk = s.itemPos;
+      while (endOfCurChunk + 1 < s.items.length && s.items[endOfCurChunk + 1].chunkIdx === curItem.chunkIdx) {
+        endOfCurChunk++;
+      }
+      const kept = s.items.slice(0, endOfCurChunk + 1);
+      const rebuilt = buildQueueItems(s.chunks, curItem.chunkIdx + 1);
+      s.items = kept.concat(rebuilt);
+    }
+  }
+
   const ctx = getAudioContext();
-  const gap = playingNow ? pauseBetweenItems(playingNow.item) : (cfg.sentenceGap ?? 0.16);
+  const gap = playingNow ? pauseBetweenItems(playingNow.item) : computePauseSec({ isLastOfChunk: true }, cfg.speed);
   s.playhead = playingNow ? playingNow.startAt + playingNow.duration + gap : ctx.currentTime + 0.02;
   s.staged = [];
   s.started = true;
@@ -737,6 +837,7 @@ let activePreview = null;
 async function playPreview({ voice, text }) {
   markActive();
   await ensureModelLoaded();
+  resetGpuGate();
   const sample = text || "Hi there! This is how I sound. Timbre reads any web page right here on your device.";
   const res = await workerCall({
     type: "generate",
@@ -865,7 +966,7 @@ async function handleCommand(msg) {
         prev.blendRatio !== cfg.blendRatio ||
         prev.skipCitations !== cfg.skipCitations;
       if (hwChanged && modelState.status !== "unloaded") await reloadModel();
-      else if (voiceChanged) applyVoiceSettingsChange();
+      else if (voiceChanged) applyVoiceSettingsChange({ speedChanged: prev.speed !== cfg.speed });
       broadcastState();
       return;
     }

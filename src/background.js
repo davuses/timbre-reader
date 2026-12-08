@@ -119,7 +119,16 @@ async function dispatchTabAction(tabId, action, extra = {}) {
   return messageTab(tabId, { type: `cs:${action}`, settings, ...extra });
 }
 
+function notifyActiveTabReading(active, excludeTabId = null) {
+  chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+    if (tab?.id != null && tab.id !== excludeTabId) {
+      chrome.tabs.sendMessage(tab.id, { type: "player:readingActive", active }).catch(() => {});
+    }
+  }).catch(() => {});
+}
+
 function fanOutState(state) {
+  const wasActive = activeReadingTabId != null;
   cachedState = state;
   const targetTab = state.session?.tabId ?? state.endedSession?.tabId ?? activeReadingTabId;
   if (state.session) activeReadingTabId = state.session.tabId;
@@ -128,6 +137,8 @@ function fanOutState(state) {
   if (targetTab != null) {
     chrome.tabs.sendMessage(targetTab, { type: "player:state", state }).catch(() => {});
   }
+  const nowActive = activeReadingTabId != null;
+  if (nowActive !== wasActive) notifyActiveTabReading(nowActive, targetTab);
   chrome.runtime.sendMessage({ target: "popup", type: "state", state }).catch(() => {});
 }
 
@@ -359,7 +370,13 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   }
 });
 
-// --- Tab close / navigation cleanup ---
+// --- Tab close / navigation / activation cleanup ---
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  if (activeReadingTabId != null && tabId !== activeReadingTabId) {
+    chrome.tabs.sendMessage(tabId, { type: "player:readingActive", active: true }).catch(() => {});
+  }
+});
+
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   if (tabId === (await resolveReadingTabId())) dispatchControl("stop").catch(() => {});
 });

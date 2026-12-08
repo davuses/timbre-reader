@@ -127,6 +127,29 @@ const LETTER_A_PREV_RE =
   /^(?:grade|series|class|type|plan|option|vitamin|group|tier|level|part|section|appendix|exhibit|model|version|phase|stage|table|figure|column|row|side|team|list|track|block|zone|gate|terminal|line|route|highway|hepatitis|scale|key|note|chord|flat|sharp|major|minor|letter|from|between|and|or)$/i;
 const LETTER_A_NEXT_RE = /^(?:and|or|to|through|thru|plus|minus|flat|sharp|major|minor)$/i;
 
+// Contextual disambiguation for the heteronym "live" (verb /lɪv/ vs adjective/adverb /laɪv/).
+// Flattened Misaki lexicons store "live" as "lˈIv" (ADJ), so verb uses need contextual override.
+const LIVE_ADJ_NEXT_RE =
+  /^(?:stream|streams|streaming|music|show|shows|broadcast|broadcasts|concert|concerts|performance|performances|event|events|coverage|video|audio|feed|feeds|tv|television|radio|chat|session|sessions|demo|demos|album|albums|action|wire|wires|ammo|ammunition|round|rounds|fire|audience|audiences|band|bands|blog|update|updates|data|view|report|reports|recording|recordings|match|matches|game|games|sports|score|scores|betting|support|agent|agents|animal|animals|plant|plants|cell|cells|virus|vaccine|culture|cultures|lobster|fish|bait|coral|oak|stock|cattle|load|circuit|current|voltage|grenade|bomb|shell|mine|from)$/i;
+const LIVE_ADJ_ON_NEXT2_RE = /^(?:air|stage|tv|television|camera|radio|screen|youtube|twitch|x)$/i;
+const LIVE_ADJ_PREV_RE =
+  /^(?:go|goes|going|went|gone|is|are|was|were|be|been|being|stay|stays|staying|stayed|remain|remains|broadcast|broadcasting|stream|streaming|streamed|aired|airing|performed|performing|recorded|played|playing|a|an|the|this|that|these|those|my|our|your|his|her|their|its|first|second|new|full|free|real|true|actual|daily|weekly|annual)$/i;
+const LIVE_VERB_PREV_RE =
+  /^(?:i|we|you|they|who|that|which|to|will|would|shall|should|can|could|may|might|must|do|did|don['’]t|didn['’]t|doesn['’]t|not|never|still|also|now|just|only|actually|really|mostly|mainly|barely|merely|hardly|even|ever|always|often|sometimes|usually|long|let|lets|help|helps|helped|make|makes|made|want|wants|wanted|need|needs|needed|choose|chose|learn|learned|try|trying|tried|plan|planned|hope|hoped|used|ought)$/i;
+const LIVE_VERB_NEXT_RE =
+  /^(?:in|into|on|upon|at|by|with|without|through|throughout|under|near|beyond|among|within|inside|outside|together|alone|apart|forever|longer|here|there|where|away|off|out|up|down|well|happily|peacefully|comfortably|freely|fully|differently|better|worse|as|like|for|until|till|past)$/i;
+
+function isLiveVerbContext(prevWord, nextWord, nextNextWord = "") {
+  if (nextWord && LIVE_ADJ_NEXT_RE.test(nextWord)) return false;
+  if (nextWord && nextWord.toLowerCase() === "on" && nextNextWord && LIVE_ADJ_ON_NEXT2_RE.test(nextNextWord)) {
+    return false;
+  }
+  if (prevWord && LIVE_VERB_PREV_RE.test(prevWord)) return true;
+  if (prevWord && LIVE_ADJ_PREV_RE.test(prevWord)) return false;
+  if (nextWord && LIVE_VERB_NEXT_RE.test(nextWord)) return true;
+  return false;
+}
+
 /**
  * Post-process a single phoneme segment for Kokoro compatibility.
  * Running this per-entry before stitching keeps wordSpans character offsets exact.
@@ -347,6 +370,10 @@ export async function phonemizeClause(clause, language, espeakFallback) {
       return { tok, ps: isLetterAContext(prevTok, nextTok, !nextTok) ? "ˈA" : "ɐ", isThe: false };
     }
     if (tok.toLowerCase() === "the") return { tok, ps: null, isThe: true };
+    if (tok.toLowerCase() === "live") {
+      const nextNextTok = idx + 2 < rawTokens.length ? rawTokens[idx + 2] : "";
+      if (isLiveVerbContext(prevTok, nextTok, nextNextTok)) return { tok, ps: "lˈɪv", isThe: false };
+    }
     if (isChineseXiContext(tok, prevTok, nextTok, clause)) {
       const base = british ? "ʃiː" : "ʃi";
       return { tok, ps: /['’]s$/.test(tok) ? suffixS(base, british) : base, isThe: false };
@@ -491,6 +518,16 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
       i + 1 < items.length && items[i + 1].kind === "word"
         ? (items[i + 1].spoken ?? items[i + 1].text).trim()
         : "";
+    if (spoken.toLowerCase() === "live") {
+      const nextNextWord =
+        i + 2 < items.length && items[i + 1].kind === "word" && items[i + 2].kind === "word"
+          ? (items[i + 2].spoken ?? items[i + 2].text).trim()
+          : "";
+      if (isLiveVerbContext(prevWord, nextWord, nextNextWord)) {
+        it.ps = "lˈɪv";
+        continue;
+      }
+    }
     if (isChineseXiContext(spoken, prevWord, nextWord, fullText)) {
       const base = british ? "ʃiː" : "ʃi";
       it.ps = /['’]s$/.test(spoken) ? suffixS(base, british) : base;
@@ -583,7 +620,9 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
     const it = items[idx];
     if (it.kind === "punct") {
       if (!it.text || !it.text.trim()) continue;
-      phonemes += it.text;
+      let p = it.text;
+      if (p.startsWith(" ") && (phonemes.length === 0 || /\s$/.test(phonemes))) p = p.slice(1);
+      phonemes += p;
     } else {
       const seg = postProcessPhonemes((it.ps || "").trim(), language).trim();
       if (!seg) continue;

@@ -70,7 +70,6 @@ function fillVoices(sel, includeNone) {
 const RANGE_FMT = {
   speed: (v) => `${Number(v).toFixed(2).replace(/0$/, "")}×`,
   volume: (v) => `${Math.round(v * 100)}%`,
-  sentenceGap: (v) => `${Math.round(v * 1000)} ms`,
   blendRatio: (v) => `${Math.round(v * 100)}% second voice`,
 };
 
@@ -215,7 +214,6 @@ async function init() {
   bind("blendRatio", { parse: Number });
   bind("speed", { parse: Number });
   bind("volume", { parse: Number });
-  bind("sentenceGap", { parse: Number });
   bind("extraction");
   bind("lookahead", { parse: Number });
   bind("headStart", { parse: Number });

@@ -667,39 +667,97 @@ function main() {
   // =====================================================================
   // Highlighting & Respectful Auto-Scroll
   // =====================================================================
+  const SCROLL_IDLE_MS = 1800;
+  const SCROLL_HEARTBEAT_MS = 1500;
+  const SCROLL_KEYS = new Set([" ", "PageDown", "PageUp", "ArrowDown", "ArrowUp", "Home", "End"]);
+
   let userScrolledAway = false;
   let lastAutoScrollAt = 0;
+  let lastAutoScroller = null;
   let scrollNotifyActive = false;
+  let scrollHeartbeatAt = 0;
   let scrollIdleTimer = 0;
+  let externalReadingActive = false;
+  let darkSurfaceCache = new WeakMap();
+  let lastHighlightedChunkIdx = -1;
+  let lastSavedChunkIdx = -1;
 
-  function notifyScrollActivity(active) {
-    if (scrollNotifyActive === active) return;
-    scrollNotifyActive = active;
-    try {
-      chrome.runtime.sendMessage({ target: "background", type: "cs:scrollActivity", active }).catch(() => {});
-    } catch {}
+  function isReadingActiveAnywhere() {
+    const st = lastPlayerState?.session?.status;
+    return externalReadingActive || st === "playing" || st === "buffering";
   }
 
-  function markUserScrolled(e) {
-    if (!lastPlayerState?.session) return;
-    // Ignore tiny trackpad micro-jitter on wheel events; programmatic scrollBy never fires wheel/touchmove.
-    if (e?.type === "wheel" && Math.abs(e.deltaY || 0) < 4 && Math.abs(e.deltaX || 0) < 4) return;
-    if (!userScrolledAway) {
+  function notifyScrollActivity(active) {
+    const now = Date.now();
+    if (active) {
+      const shouldSend = !scrollNotifyActive || now - scrollHeartbeatAt >= SCROLL_HEARTBEAT_MS;
+      scrollNotifyActive = true;
+      if (shouldSend) {
+        scrollHeartbeatAt = now;
+        try {
+          chrome.runtime.sendMessage({ target: "background", type: "cs:scrollActivity", active: true }).catch(() => {});
+        } catch {}
+      }
+      return;
+    }
+    if (!scrollNotifyActive) return;
+    scrollNotifyActive = false;
+    scrollHeartbeatAt = 0;
+    try {
+      chrome.runtime.sendMessage({ target: "background", type: "cs:scrollActivity", active: false }).catch(() => {});
+    } catch {}
+    // Resume word highlighting cleanly once scrolling settles
+    if (!userScrolledAway && wordSyncState && !wordSyncState.paused) {
+      stepWordSync();
+    }
+  }
+
+  function registerScrollActivity({ markAway = true } = {}) {
+    if (markAway && lastPlayerState?.session && !userScrolledAway) {
       userScrolledAway = true;
       ui.setBackVisible(true);
     }
-    if (lastPlayerState.session.status === "playing" || lastPlayerState.session.status === "buffering") {
+    if (isReadingActiveAnywhere()) {
       notifyScrollActivity(true);
       clearTimeout(scrollIdleTimer);
-      scrollIdleTimer = setTimeout(() => notifyScrollActivity(false), 450);
+      scrollIdleTimer = setTimeout(() => notifyScrollActivity(false), SCROLL_IDLE_MS);
     }
   }
+
+  function markUserScrolled(e) {
+    if (!lastPlayerState?.session && !externalReadingActive) return;
+    // Ignore tiny trackpad micro-jitter on wheel events; programmatic scrollBy never fires wheel/touchmove.
+    if (e?.type === "wheel" && Math.abs(e.deltaY || 0) < 4 && Math.abs(e.deltaX || 0) < 4) return;
+    registerScrollActivity({ markAway: true });
+  }
+
+  function onAnyScroll(e) {
+    if (!lastPlayerState?.session && !externalReadingActive) return;
+    // Ignore Timbre's own smooth auto-scroll animation window
+    const isOwnScroller = e.target === document || e.target === window || e.target === lastAutoScroller;
+    if (isOwnScroller && Date.now() - lastAutoScrollAt < 950) return;
+    registerScrollActivity({ markAway: true });
+  }
+
+  function onScrollKey(e) {
+    if (!lastPlayerState?.session && !externalReadingActive) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || !SCROLL_KEYS.has(e.key)) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName))) return;
+    registerScrollActivity({ markAway: true });
+  }
+
   window.addEventListener("wheel", markUserScrolled, { passive: true, signal });
   window.addEventListener("touchmove", markUserScrolled, { passive: true, signal });
+  window.addEventListener("scroll", onAnyScroll, { capture: true, passive: true, signal });
+  document.addEventListener("keydown", onScrollKey, { passive: true, signal });
 
   function isDarkSurface(el) {
     const start = el?.nodeType === Node.ELEMENT_NODE ? el : el?.parentElement;
+    if (start && darkSurfaceCache.has(start)) return darkSurfaceCache.get(start);
+    let dark = false;
     let n = start;
+    let resolved = false;
     while (n) {
       const bg = getComputedStyle(n).backgroundColor;
       const m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
@@ -707,21 +765,24 @@ function main() {
         const alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
         if (alpha > 0.15) {
           const lum = 0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3]);
-          return lum < 128;
+          dark = lum < 128;
+          resolved = true;
+          break;
         }
       }
       n = n.parentElement;
     }
     // Transparent background: infer surface polarity from the text color itself (light text ⇒ dark canvas).
-    if (start) {
+    if (!resolved && start) {
       const fg = getComputedStyle(start).color;
       const m = fg && fg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
       if (m) {
         const fgLum = 0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3]);
-        return fgLum > 140;
+        dark = fgLum > 140;
       }
     }
-    return false;
+    if (start) darkSurfaceCache.set(start, dark);
+    return dark;
   }
 
   function rangeForChunk(c) {
@@ -738,10 +799,15 @@ function main() {
     return r;
   }
 
+  let wordSyncTimer = 0;
   let wordSyncRaf = 0;
   let wordSyncState = null; // { chunkIdx, charOffset, elapsedMs, sentAt, words, dark, paused, lastWordIdx }
 
   function clearWordHighlight() {
+    if (wordSyncTimer) {
+      clearTimeout(wordSyncTimer);
+      wordSyncTimer = 0;
+    }
     if (wordSyncRaf) {
       cancelAnimationFrame(wordSyncRaf);
       wordSyncRaf = 0;
@@ -771,9 +837,12 @@ function main() {
   }
 
   function stepWordSync() {
+    wordSyncTimer = 0;
     wordSyncRaf = 0;
     const st = wordSyncState;
     if (!st || !settings.highlight || settings.wordHighlight === false || !st.words.length) return;
+    // Pause word-highlight DOM mutations while actively scrolling or scrolled away (zero paint invalidations)
+    if (scrollNotifyActive || userScrolledAway) return;
     const tSec = (st.elapsedMs + (st.paused ? 0 : Date.now() - st.sentAt)) / 1000;
     let found = -1;
     for (let i = 0; i < st.words.length; i++) {
@@ -788,7 +857,18 @@ function main() {
       st.lastWordIdx = found;
       applyWordRange(st.chunkIdx, st.charOffset, st.words[found], st.dark);
     }
-    if (!st.paused) wordSyncRaf = requestAnimationFrame(stepWordSync);
+    if (!st.paused) {
+      const nextWord = st.words[found + 1];
+      if (nextWord) {
+        const delayMs = Math.max(16, Math.min(400, Math.round((nextWord.t0 - tSec) * 1000)));
+        wordSyncTimer = setTimeout(() => {
+          wordSyncTimer = 0;
+          if (!scrollNotifyActive && !userScrolledAway) {
+            wordSyncRaf = requestAnimationFrame(stepWordSync);
+          }
+        }, delayMs);
+      }
+    }
   }
 
   function syncWords(sessionState) {
@@ -816,6 +896,7 @@ function main() {
   function clearHighlight() {
     clearWordHighlight();
     wordSyncState = null;
+    lastHighlightedChunkIdx = -1;
     try {
       CSS.highlights?.delete(HL_CURRENT);
       CSS.highlights?.delete(HL_BLOCK);
@@ -844,18 +925,21 @@ function main() {
       const sr = scroller.getBoundingClientRect();
       if (force || rect.top < sr.top + 40 || rect.bottom > sr.bottom - 40) {
         lastAutoScrollAt = Date.now();
+        lastAutoScroller = scroller;
         scroller.scrollBy({ top: rect.top - sr.top - scroller.clientHeight * 0.35, behavior: "smooth" });
       }
       return;
     }
     if (force || rect.top < 70 || rect.bottom > window.innerHeight - 70) {
       lastAutoScrollAt = Date.now();
+      lastAutoScroller = window;
       window.scrollBy({ top: rect.top - window.innerHeight * 0.35, behavior: "smooth" });
     }
   }
 
   function highlightChunk(idx, forceScroll = false) {
     if (!doc || !doc.chunks[idx]) return clearHighlight();
+    if (!forceScroll && idx === lastHighlightedChunkIdx) return;
     const c = doc.chunks[idx];
     let r;
     try {
@@ -867,11 +951,13 @@ function main() {
       try {
         const dark = isDarkSurface(doc.blocks[c.blockIdx]?.el);
         clearHighlight();
+        lastHighlightedChunkIdx = idx;
         CSS.highlights.set(dark ? HL_CURRENT_DARK : HL_CURRENT, new Highlight(r));
         CSS.highlights.set(dark ? HL_BLOCK_DARK : HL_BLOCK, new Highlight(rangeForBlock(doc.blocks[c.blockIdx])));
       } catch {}
     } else {
       clearHighlight();
+      lastHighlightedChunkIdx = idx;
     }
     if (settings.autoScroll || forceScroll) scrollToRange(r, forceScroll);
   }
@@ -920,6 +1006,9 @@ function main() {
       return { ok: false, error: "No readable text found" };
     }
     doc = d;
+    darkSurfaceCache = new WeakMap();
+    lastHighlightedChunkIdx = -1;
+    lastSavedChunkIdx = -1;
     userScrolledAway = false;
     ui.show();
     ui.setBackVisible(false);
@@ -1190,14 +1279,13 @@ function main() {
         position: fixed; right: 20px; bottom: 20px; width: 344px; max-width: calc(100vw - 24px); z-index: 2147483646;
         font: 400 13px/1.45 "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         color: #f3f4f6;
-        background: rgba(15, 17, 21, 0.92);
-        -webkit-backdrop-filter: blur(18px) saturate(140%);
-        backdrop-filter: blur(18px) saturate(140%);
-        border: 1px solid rgba(255, 255, 255, 0.11);
+        background: rgba(15, 17, 21, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 14px;
-        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.1);
         padding: 11px 13px 12px;
         display: none; user-select: none; color-scheme: dark;
+        contain: layout style paint; transform: translateZ(0);
       }
       .kr[data-visible="1"] { display: block; }
       .kr[data-collapsed="1"] {
@@ -1309,9 +1397,7 @@ function main() {
       .kr-speed-btn svg { width: 14px; height: 14px; color: #989fa9; }
       .kr-speed-menu {
         position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 84px; padding: 4px;
-        background: rgba(15, 17, 21, 0.96);
-        -webkit-backdrop-filter: blur(18px) saturate(140%);
-        backdrop-filter: blur(18px) saturate(140%);
+        background: rgba(15, 17, 21, 0.98);
         border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px;
         box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55); display: flex; flex-direction: column; gap: 2px; z-index: 10;
       }
@@ -1325,9 +1411,7 @@ function main() {
 
       .kr-toast {
         position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2147483647;
-        background: rgba(15, 17, 21, 0.94);
-        -webkit-backdrop-filter: blur(16px) saturate(140%);
-        backdrop-filter: blur(16px) saturate(140%);
+        background: rgba(15, 17, 21, 0.96);
         color: #f3f4f6;
         padding: 10px 16px; border-radius: 10px;
         font: 500 13px/1.4 "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -1467,21 +1551,30 @@ function main() {
           control("stop");
           ui.hide();
         } else if (act === "back") {
+          clearTimeout(scrollIdleTimer);
           userScrolledAway = false;
+          notifyScrollActivity(false);
           ui.setBackVisible(false);
-          if (lastPlayerState?.session && doc) highlightChunk(lastPlayerState.session.index, true);
+          if (lastPlayerState?.session && doc) {
+            highlightChunk(lastPlayerState.session.index, true);
+            if (wordSyncState && !wordSyncState.paused) stepWordSync();
+          }
         } else if (act === "resume-pos") {
           const targetIdx = Number(btn.dataset.index);
           ui.setResumePrompt(null);
           if (Number.isFinite(targetIdx)) {
+            clearTimeout(scrollIdleTimer);
             userScrolledAway = false;
+            notifyScrollActivity(false);
             control("seekTo", { index: targetIdx });
           }
         } else if (act === "resume-dismiss") {
           ui.setResumePrompt(null);
         } else {
           if (act === "next" || act === "prev") {
+            clearTimeout(scrollIdleTimer);
             userScrolledAway = false;
+            notifyScrollActivity(false);
             ui.setBackVisible(false);
           }
           control(act);
@@ -1591,7 +1684,7 @@ function main() {
         const s = state.session;
         if (!s) return;
         ensure();
-        els.wrap.dataset.visible = "1";
+        if (els.wrap.dataset.visible !== "1") els.wrap.dataset.visible = "1";
         const m = state.model;
         let status;
         if (m.status === "loading") status = `Downloading model… ${m.progress?.estimated ? `about ${m.progress.pct}%` : `${m.progress?.pct || 0}%`} (${fmtMB(m.progress?.loaded || 0)})`;
@@ -1601,24 +1694,43 @@ function main() {
         else if (s.status === "paused") status = `Paused · ${s.index + 1} / ${s.total}`;
         else if (s.status === "ended") status = "Finished";
         else status = `Reading ${s.index + 1} / ${s.total}${m.device ? ` · ${m.device.toUpperCase()}` : ""}`;
-        els.status.textContent = status;
-        els.text.textContent = s.text || "";
+        if (els._lastStatus !== status) {
+          els._lastStatus = status;
+          els.status.textContent = status;
+        }
+        const txt = s.text || "";
+        if (els._lastText !== txt) {
+          els._lastText = txt;
+          els.text.textContent = txt;
+        }
         const pct = `${((s.index + (s.status === "ended" ? 1 : 0)) / Math.max(1, s.total)) * 100}%`;
-        els.fill.style.width = pct;
-        if (els.compactFill) els.compactFill.style.width = pct;
-        if (els.compactCount) {
-          els.compactCount.textContent =
-            m.status === "loading" ? `${m.progress?.pct || 0}%` : s.status === "ended" ? "Done" : `${s.index + 1}/${s.total}`;
+        if (els._lastPct !== pct) {
+          els._lastPct = pct;
+          els.fill.style.width = pct;
+          if (els.compactFill) els.compactFill.style.width = pct;
         }
-        const toggleIcon = s.status === "paused" ? ICONS.play : ICONS.pause;
-        const toggleTitle = s.status === "paused" ? "Play" : "Pause";
-        els.toggle.innerHTML = toggleIcon;
-        els.toggle.title = toggleTitle;
-        if (els.compactToggle) {
-          els.compactToggle.innerHTML = toggleIcon;
-          els.compactToggle.title = toggleTitle;
+        const compactTxt =
+          m.status === "loading" ? `${m.progress?.pct || 0}%` : s.status === "ended" ? "Done" : `${s.index + 1}/${s.total}`;
+        if (els.compactCount && els._lastCompact !== compactTxt) {
+          els._lastCompact = compactTxt;
+          els.compactCount.textContent = compactTxt;
         }
-        if (state.settings?.speed != null) setSpeedOption(state.settings.speed);
+        const isPaused = s.status === "paused";
+        if (els._lastPaused !== isPaused) {
+          els._lastPaused = isPaused;
+          const toggleIcon = isPaused ? ICONS.play : ICONS.pause;
+          const toggleTitle = isPaused ? "Play" : "Pause";
+          els.toggle.innerHTML = toggleIcon;
+          els.toggle.title = toggleTitle;
+          if (els.compactToggle) {
+            els.compactToggle.innerHTML = toggleIcon;
+            els.compactToggle.title = toggleTitle;
+          }
+        }
+        if (state.settings?.speed != null && els._lastSpeed !== state.settings.speed) {
+          els._lastSpeed = state.settings.speed;
+          setSpeedOption(state.settings.speed);
+        }
       },
       toast(msg, ms = 2600) {
         ensure();
@@ -1700,7 +1812,8 @@ function main() {
       lastPlayerState = null;
       return;
     }
-    if (state.session.index >= 2) {
+    if (state.session.index >= 2 && state.session.index !== lastSavedChunkIdx) {
+      lastSavedChunkIdx = state.session.index;
       ui.setResumePrompt(null);
       savePosition(state.session.index, state.session.total);
     }
@@ -1724,6 +1837,14 @@ function main() {
     switch (msg.type) {
       case "player:state":
         onPlayerState(msg.state);
+        sendResponse({ ok: true });
+        return false;
+      case "player:readingActive":
+        externalReadingActive = Boolean(msg.active);
+        if (!externalReadingActive && !lastPlayerState?.session) {
+          clearTimeout(scrollIdleTimer);
+          notifyScrollActivity(false);
+        }
         sendResponse({ ok: true });
         return false;
       case "cs:settings":

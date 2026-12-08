@@ -267,4 +267,58 @@ await check("A and B", "ˈA ænd bˈi", "a");
   assert.equal(syllablesToEnglishKokoro(["xiao", "mi"], false), "ʃˈWmi");
 }
 
+// 8. Heteronym disambiguation: "live" (verb /lɪv/ vs adjective/adverb /laɪv/)
+{
+  await check("Metaphors We Live By", "wi lˈɪv bI", "a");
+  await check("Metaphors We Live By", "wiː lˈɪv bI", "b");
+  await check("We want to live in peace.", "tu lˈɪv ɪn", "a");
+  await check("They live by the river.", "ðA lˈɪv bI", "a");
+  await check("a live concert", "ɐ lˈIv kˈɑnsəɹt", "a");
+  await check("The broadcast went live on air.", "wˈɛnt lˈIv ˌɔn ˈɛɹ", "a");
+  await check("Watch the live stream from Paris.", "lˈIv stɹˈim", "a");
+  assert.ok((await phonemize("Metaphors We Live By", "a")).includes("wi lˈɪv bI"));
+  assert.ok((await phonemize("a live stream", "a")).includes("lˈIv"));
+}
+
+// 9. Quote stripping, punctuation spacing, non-final continuation prosody, and unified G2P parity
+{
+  const polanyi =
+    "Michael Polanyi famously opens “The Tacit Dimension” with the statement that people “know more than we can tell,” meaning that we often rely on embodied and practical understanding for activities or judgments.";
+  const r = await check(polanyi, "ˈOpᵊnz ðə tˈæsət dəmˈɛnʃən wɪð ðə stˈAtmənt", "a");
+  assert.ok(!/["“”‘’]/.test(r.phonemes), `quote token leaked into phonemes: ${r.phonemes}`);
+  assert.ok(r.phonemes.includes("tˈɛl, mˈinɪŋ"), `comma after closing quote lost: ${r.phonemes}`);
+  // Exact DOM wordSpans preserved across stripped quotes
+  const map = new Map(r.wordSpans.map((w) => [polanyi.slice(w.charStart, w.charEnd), r.phonemes.slice(w.psStart, w.psEnd)]));
+  assert.equal(map.get("opens"), "ˈOpᵊnz");
+  assert.equal(map.get("Tacit"), "tˈæsət");
+  assert.equal(map.get("Dimension"), "dəmˈɛnʃən");
+  assert.equal(map.get("tell"), "tˈɛl");
+  assert.equal(map.get("meaning"), "mˈinɪŋ");
+
+  // British single quotes (‘...’) preserve internal comma + trailing space and strip quote marks
+  const ukQuoted = "He argued that people ‘know more than we can tell,’ meaning intuition matters.";
+  const rUk = await check(ukQuoted, "tˈɛl, mˈiːnɪŋ", "b");
+  assert.ok(!/['‘’]/.test(rUk.phonemes), rUk.phonemes);
+
+  // Parentheses and en-dashes never glue onto preceding words
+  const parens = await check("The results (which were surprising) showed growth.", "ɹəzˈʌlts (wˌɪʧ", "a");
+  assert.ok(!/\S\(/.test(parens.phonemes), `glued opening paren: ${parens.phonemes}`);
+  const enDash = await check("The test was designed – the results surprised us.", "dəzˈInd — ðə", "a");
+  assert.ok(enDash.phonemes.includes(" — "), enDash.phonemes);
+
+  // Non-final split fragments MUST NOT receive a synthetic full-stop period
+  const nonFinalComma = await phonemizeWithWords("people “know more than we can tell,”", "a", { isFinal: false });
+  assert.ok(nonFinalComma.phonemes.endsWith(","), `expected trailing comma, got: ${nonFinalComma.phonemes}`);
+  assert.ok(!nonFinalComma.phonemes.endsWith("."), nonFinalComma.phonemes);
+  const nonFinalBare = await phonemizeWithWords("opens “The Tacit Dimension” with the statement", "a", { isFinal: false });
+  assert.ok(nonFinalBare.phonemes.endsWith(","), `bare non-final should end in continuing comma, got: ${nonFinalBare.phonemes}`);
+  assert.ok(!nonFinalBare.phonemes.endsWith("."), nonFinalBare.phonemes);
+
+  // Unified pipeline parity: phonemize() matches phonemizeWithWords(..., { skipCitations: false, appendTerminal: false })
+  const paritySample = "Dr. Xi said “US revenue rose 50% (to $1.2tn)” in the 1990s.";
+  const pDirect = await phonemize(paritySample, "a");
+  const pWords = (await phonemizeWithWords(paritySample, "a", { skipCitations: false, appendTerminal: false })).phonemes;
+  assert.equal(pDirect, pWords);
+}
+
 console.log("phonemize tests passed");

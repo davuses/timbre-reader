@@ -22,6 +22,53 @@ let activeLoad = null;
 let synthChain = Promise.resolve();
 const abortedEpochs = new Set();
 
+// Mid-inference WebGPU stage-boundary preemption & compositor yield gate.
+// Kokoro-82M WebGPU executes in multiple GPU stages separated by GPUBuffer.mapAsync() readbacks.
+// Holding the already-resolved mapAsync promise keeps the GPU queue 100% idle while the user
+// scrolls, resuming seamlessly at the stage boundary without losing progress or corrupting state.
+let gpuPaused = false;
+let gpuStageYieldMs = 0;
+let gpuPauseWaiters = [];
+let gpuPauseWatchdog = null;
+
+function setGpuGate(paused, { stageYieldMs = gpuStageYieldMs, maxPauseMs = 8000 } = {}) {
+  gpuStageYieldMs = Math.max(0, Number(stageYieldMs) || 0);
+  if (gpuPauseWatchdog) {
+    clearTimeout(gpuPauseWatchdog);
+    gpuPauseWatchdog = null;
+  }
+  gpuPaused = Boolean(paused);
+  if (gpuPaused) {
+    // Hard safety watchdog so an in-flight inference can never deadlock even if offscreen resets
+    gpuPauseWatchdog = setTimeout(() => {
+      gpuPauseWatchdog = null;
+      setGpuGate(false, { stageYieldMs: gpuStageYieldMs });
+    }, Math.max(500, Math.min(12_000, Number(maxPauseMs) || 8000)));
+  } else if (gpuPauseWaiters.length) {
+    const waiters = gpuPauseWaiters;
+    gpuPauseWaiters = [];
+    for (const fn of waiters) fn();
+  }
+}
+
+if (typeof GPUBuffer !== "undefined" && !GPUBuffer.prototype.__timbrePreemptWrapped) {
+  const origMapAsync = GPUBuffer.prototype.mapAsync;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    return origMapAsync.apply(this, args).then(async (res) => {
+      if (gpuPaused) {
+        await new Promise((resolve) => {
+          if (!gpuPaused) resolve();
+          else gpuPauseWaiters.push(resolve);
+        });
+      } else if (gpuStageYieldMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, gpuStageYieldMs));
+      }
+      return res;
+    });
+  };
+  GPUBuffer.prototype.__timbrePreemptWrapped = true;
+}
+
 const send = (payload, transferList = []) => self.postMessage(payload, transferList);
 
 async function handleLoad(req) {
@@ -57,7 +104,15 @@ self.onmessage = async ({ data: req }) => {
       }
 
       case "load":
+        setGpuGate(false, { stageYieldMs: 0 });
         await handleLoad(req);
+        break;
+
+      case "gpuGate":
+        setGpuGate(Boolean(req.paused), {
+          stageYieldMs: req.stageYieldMs,
+          maxPauseMs: req.maxPauseMs,
+        });
         break;
 
       case "generate": {
@@ -89,6 +144,7 @@ self.onmessage = async ({ data: req }) => {
       }
 
       case "cancel":
+        setGpuGate(false, { stageYieldMs: 0 });
         abortedEpochs.add(req.epoch);
         if (abortedEpochs.size > 64) {
           abortedEpochs.delete(abortedEpochs.values().next().value);
@@ -96,6 +152,7 @@ self.onmessage = async ({ data: req }) => {
         break;
 
       case "dispose":
+        setGpuGate(false, { stageYieldMs: 0 });
         await engine.dispose();
         send({ type: "disposed", id: req.id });
         break;

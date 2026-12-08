@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { SAMPLE_RATE, trimSilenceWithOffset } from "../src/engine/audio.js";
+import { SAMPLE_RATE, TRIM_PAD_MS, trimSilenceWithOffset, computePauseSec } from "../src/engine/audio.js";
 
 // 1. Pure silence returns empty audio
 {
@@ -41,6 +41,32 @@ import { SAMPLE_RATE, trimSilenceWithOffset } from "../src/engine/audio.js";
   const { audio } = trimSilenceWithOffset(buf);
   const durSec = audio.length / SAMPLE_RATE;
   assert.ok(durSec >= 0.42 && durSec <= 0.48, `soft consonant clipped or untrimmed: durSec=${durSec}`);
+}
+
+// 4. Calibrated pause engine: monotonic hierarchy, pad subtraction, and 1/speed scaling
+{
+  const items = {
+    space: { isLastOfChunk: false, boundary: "space", text: "with the statement" },
+    comma: { isLastOfChunk: false, boundary: "comma", text: "know more than we can tell,”" },
+    strong: { isLastOfChunk: false, boundary: "strong", text: "was carefully designed;" },
+    sentence: { isLastOfChunk: true, boundary: "final", kind: "paragraph", isBlockEnd: false, text: "Done." },
+    paragraph: { isLastOfChunk: true, boundary: "final", kind: "paragraph", isBlockEnd: true, text: "End of paragraph." },
+    heading: { isLastOfChunk: true, boundary: "final", kind: "heading", isBlockEnd: true, text: "Introduction" },
+  };
+  const padSec = (TRIM_PAD_MS * 2) / 1000;
+  for (const speed of [0.75, 1.0, 1.25, 1.5, 2.0]) {
+    const p = Object.fromEntries(Object.entries(items).map(([k, v]) => [k, computePauseSec(v, speed)]));
+    assert.ok(
+      p.space < p.comma && p.comma < p.strong && p.strong < p.sentence && p.sentence < p.paragraph && p.paragraph < p.heading,
+      `pause hierarchy inverted at speed=${speed}: ${JSON.stringify(p)}`,
+    );
+    // Total audible silence (scheduled gap + 2*TRIM_PAD_MS) scales cleanly as 1/speed
+    assert.ok(Math.abs(p.sentence + padSec - 0.46 / speed) < 0.005, `sentence pause mismatch at ${speed}x: ${p.sentence}`);
+    assert.ok(Math.abs(p.comma + padSec - 0.32 / speed) < 0.005, `comma pause mismatch at ${speed}x: ${p.comma}`);
+  }
+  // Fallback when boundary metadata is absent still classifies comma/semicolon/bare endings
+  assert.equal(computePauseSec({ isLastOfChunk: false, text: "so-called “hallucinations,”" }, 1.0), computePauseSec(items.comma, 1.0));
+  assert.equal(computePauseSec({ isLastOfChunk: false, text: "carefully designed;" }, 1.0), computePauseSec(items.strong, 1.0));
 }
 
 console.log("audio tests passed");

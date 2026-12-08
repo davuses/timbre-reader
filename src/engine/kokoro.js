@@ -191,7 +191,7 @@ export class KokoroEngine {
     const bytes = await fetchModelBytes(dtype, progress);
     const executionProviders =
       device === "webgpu"
-        ? [{ name: "webgpu", powerPreference: "high-performance" }]
+        ? [{ name: "webgpu", preferredLayout: "NHWC", validationMode: "wgpuOnly", storageBufferCacheMode: "bucket" }]
         : ["wasm"];
 
     this.session = await ort.InferenceSession.create(bytes, {
@@ -225,17 +225,24 @@ export class KokoroEngine {
 
   /**
    * @param {string} text
-   * @param {{voice?:string, speed?:number, blendVoice?:string|null, blendRatio?:number, skipCitations?:boolean}} opts
+   * @param {{voice?:string, speed?:number, blendVoice?:string|null, blendRatio?:number, skipCitations?:boolean, isFinal?:boolean, styleIndex?:number|null}} opts
    * @returns {Promise<{audio: Float32Array, sampleRate: number, phonemes: string, words: {s:number,e:number,t0:number,t1:number}[]}>}
    */
-  async generate(text, { voice = "af_heart", speed = 1, blendVoice = null, blendRatio = 0.5, skipCitations = true } = {}) {
+  async generate(
+    text,
+    { voice = "af_heart", speed = 1, blendVoice = null, blendRatio = 0.5, skipCitations = true, isFinal = true, styleIndex = null } = {},
+  ) {
     if (!this.session) throw new Error("Model not loaded");
     const lang = voice.startsWith("b") ? "b" : "a";
-    const { phonemes, wordSpans } = await phonemizeWithWords(text, lang, { skipCitations });
+    const { phonemes, wordSpans } = await phonemizeWithWords(text, lang, { skipCitations, isFinal });
     if (!phonemes) return { audio: new Float32Array(0), sampleRate: SAMPLE_RATE, phonemes, words: [] };
 
     const { tokenIds, tokenWords } = tokenizePhonemes(phonemes, wordSpans);
-    const numTokens = Math.min(Math.max(tokenIds.length - 2, 0), MAX_TOKENS);
+    const ownTokens = Math.min(Math.max(tokenIds.length - 2, 0), MAX_TOKENS);
+    const numTokens =
+      Number.isFinite(styleIndex) && styleIndex >= 0
+        ? Math.min(Math.round(styleIndex), MAX_TOKENS)
+        : ownTokens;
     const offset = numTokens * STYLE_DIM;
 
     let style = (await this.getVoice(voice)).slice(offset, offset + STYLE_DIM);
@@ -253,7 +260,14 @@ export class KokoroEngine {
       style: new ort.Tensor("float32", style, [1, STYLE_DIM]),
       speed: new ort.Tensor("float32", new Float32Array([speed]), [1]),
     };
-    const out = await this.session.run(feeds);
+    let out;
+    try {
+      out = await this.session.run(feeds);
+    } finally {
+      feeds.input_ids.dispose?.();
+      feeds.style.dispose?.();
+      feeds.speed.dispose?.();
+    }
     const waveform = out.waveform || out[Object.keys(out)[0]];
     const predDur = out.pred_dur || out.durations || null;
     const raw = waveform.data instanceof Float32Array ? waveform.data : Float32Array.from(waveform.data);

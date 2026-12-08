@@ -1,5 +1,50 @@
 // Audio utilities for 24 kHz mono float PCM synthesis output.
 export const SAMPLE_RATE = 24000;
+export const TRIM_PAD_MS = 15;
+
+// Empirically calibrated total audible silence targets at 1.0x speed (matching Kokoro's native
+// internal pauses: comma ~320-370ms, strong punct ~370ms, sentence ~460ms, paragraph ~680ms,
+// heading ~760ms). All targets scale proportionally as 1 / speed, minus the 2 * TRIM_PAD_MS
+// breathing pad already present across every trimmed audio boundary.
+const TARGET_SILENCE_1X = Object.freeze({
+  space: 0.06,
+  conjunction: 0.06,
+  comma: 0.32,
+  strong: 0.37,
+  sentence: 0.46,
+  paragraph: 0.68,
+  heading: 0.76,
+});
+
+/**
+ * Compute the exact Web Audio gap (seconds) to schedule after a synthesized queue item
+ * so total audible silence (trimmed tail pad + scheduled gap + trimmed lead pad) stays
+ * uniform across all boundary types and scales naturally with playback speed.
+ */
+export function computePauseSec(item, speed = 1.0) {
+  const s = Math.max(0.5, Math.min(2.0, Number(speed) || 1.0));
+  let target1x;
+  if (!item?.isLastOfChunk) {
+    const b = item?.boundary;
+    if (b && Object.prototype.hasOwnProperty.call(TARGET_SILENCE_1X, b)) {
+      target1x = TARGET_SILENCE_1X[b];
+    } else {
+      const trimmed = (item?.text || "").trimEnd().replace(/["'”’)\]]+$/, "");
+      if (/[.!?…]$/.test(trimmed)) target1x = TARGET_SILENCE_1X.sentence;
+      else if (/[;:—–]$/.test(trimmed)) target1x = TARGET_SILENCE_1X.strong;
+      else if (trimmed.endsWith(",")) target1x = TARGET_SILENCE_1X.comma;
+      else target1x = TARGET_SILENCE_1X.space;
+    }
+  } else if (item.kind === "heading") {
+    target1x = TARGET_SILENCE_1X.heading;
+  } else if (item.isBlockEnd) {
+    target1x = TARGET_SILENCE_1X.paragraph;
+  } else {
+    target1x = TARGET_SILENCE_1X.sentence;
+  }
+  const padSec = (TRIM_PAD_MS * 2) / 1000;
+  return Math.max(0, Number((target1x / s - padSec).toFixed(3)));
+}
 
 /**
  * Strip leading and trailing near-silence using a 10 ms sliding RMS energy window
@@ -7,7 +52,7 @@ export const SAMPLE_RATE = 24000;
  * keeping a short breathing pad with a 5 ms edge fade and reporting the exact
  * leading trim offset in seconds for word-timestamp alignment.
  */
-export function trimSilenceWithOffset(samples, rmsThreshold = 0.004, padMs = 25) {
+export function trimSilenceWithOffset(samples, rmsThreshold = 0.008, padMs = TRIM_PAD_MS) {
   const total = samples.length;
   if (!total) return { audio: samples.subarray(0, 0), trimStartSec: 0 };
 
@@ -58,7 +103,7 @@ export function trimSilenceWithOffset(samples, rmsThreshold = 0.004, padMs = 25)
   return { audio: out, trimStartSec: lo / SAMPLE_RATE };
 }
 
-export function trimSilence(samples, rmsThreshold = 0.004, padMs = 25) {
+export function trimSilence(samples, rmsThreshold = 0.008, padMs = TRIM_PAD_MS) {
   return trimSilenceWithOffset(samples, rmsThreshold, padMs).audio;
 }
 
