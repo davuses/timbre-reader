@@ -706,10 +706,6 @@ function main() {
     try {
       chrome.runtime.sendMessage({ target: "background", type: "cs:scrollActivity", active: false }).catch(() => {});
     } catch {}
-    // Resume word highlighting cleanly once scrolling settles
-    if (!userScrolledAway && wordSyncState && !wordSyncState.paused) {
-      stepWordSync();
-    }
   }
 
   function registerScrollActivity({ markAway = true } = {}) {
@@ -841,8 +837,6 @@ function main() {
     wordSyncRaf = 0;
     const st = wordSyncState;
     if (!st || !settings.highlight || settings.wordHighlight === false || !st.words.length) return;
-    // Pause word-highlight DOM mutations while actively scrolling or scrolled away (zero paint invalidations)
-    if (scrollNotifyActive || userScrolledAway) return;
     const tSec = (st.elapsedMs + (st.paused ? 0 : Date.now() - st.sentAt)) / 1000;
     let found = -1;
     for (let i = 0; i < st.words.length; i++) {
@@ -863,9 +857,7 @@ function main() {
         const delayMs = Math.max(16, Math.min(400, Math.round((nextWord.t0 - tSec) * 1000)));
         wordSyncTimer = setTimeout(() => {
           wordSyncTimer = 0;
-          if (!scrollNotifyActive && !userScrolledAway) {
-            wordSyncRaf = requestAnimationFrame(stepWordSync);
-          }
+          wordSyncRaf = requestAnimationFrame(stepWordSync);
         }, delayMs);
       }
     }
@@ -947,17 +939,19 @@ function main() {
     } catch {
       return clearHighlight(); // DOM changed underneath us
     }
-    if (settings.highlight && typeof Highlight !== "undefined" && CSS.highlights) {
-      try {
-        const dark = isDarkSurface(doc.blocks[c.blockIdx]?.el);
+    if (idx !== lastHighlightedChunkIdx) {
+      if (settings.highlight && typeof Highlight !== "undefined" && CSS.highlights) {
+        try {
+          const dark = isDarkSurface(doc.blocks[c.blockIdx]?.el);
+          clearHighlight();
+          lastHighlightedChunkIdx = idx;
+          CSS.highlights.set(dark ? HL_CURRENT_DARK : HL_CURRENT, new Highlight(r));
+          CSS.highlights.set(dark ? HL_BLOCK_DARK : HL_BLOCK, new Highlight(rangeForBlock(doc.blocks[c.blockIdx])));
+        } catch {}
+      } else {
         clearHighlight();
         lastHighlightedChunkIdx = idx;
-        CSS.highlights.set(dark ? HL_CURRENT_DARK : HL_CURRENT, new Highlight(r));
-        CSS.highlights.set(dark ? HL_BLOCK_DARK : HL_BLOCK, new Highlight(rangeForBlock(doc.blocks[c.blockIdx])));
-      } catch {}
-    } else {
-      clearHighlight();
-      lastHighlightedChunkIdx = idx;
+      }
     }
     if (settings.autoScroll || forceScroll) scrollToRange(r, forceScroll);
   }
@@ -1557,7 +1551,6 @@ function main() {
           ui.setBackVisible(false);
           if (lastPlayerState?.session && doc) {
             highlightChunk(lastPlayerState.session.index, true);
-            if (wordSyncState && !wordSyncState.paused) stepWordSync();
           }
         } else if (act === "resume-pos") {
           const targetIdx = Number(btn.dataset.index);
